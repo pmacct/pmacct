@@ -1,6 +1,6 @@
 /*
     pmacct (Promiscuous mode IP Accounting package)
-    pmacct is Copyright (C) 2003-2025 by Paolo Lucente
+    pmacct is Copyright (C) 2003-2026 by Paolo Lucente
 */
 
 /*
@@ -410,6 +410,8 @@ void P_cache_purge(struct chained_cache *queue[], int index, int safe_action)
   pid_t writer_pid = getpid();
 #ifdef WITH_AVRO
   avro_file_writer_t p_avro_writer;
+  /* built once per purge rather than once per record */
+  avro_value_iface_t *p_avro_acct_iface = NULL;
 #endif
 
   if (!index && !config.print_write_empty_file) {
@@ -1391,7 +1393,8 @@ void P_cache_purge(struct chained_cache *queue[], int index, int safe_action)
 	       ((config.print_output & PRINT_OUTPUT_AVRO_BIN) ||
 	       (config.print_output & PRINT_OUTPUT_AVRO_JSON))) {
 #ifdef WITH_AVRO
-        avro_value_iface_t *p_avro_iface = avro_generic_class_from_schema(p_avro_acct_schema);
+        if (!p_avro_acct_iface) p_avro_acct_iface = avro_generic_class_from_schema(p_avro_acct_schema);
+        avro_value_iface_t *p_avro_iface = p_avro_acct_iface;
 
         avro_value_t p_avro_value = compose_avro_acct_data(config.what_to_count, config.what_to_count_2,
 			 config.what_to_count_3, queue[j]->flow_type, &queue[j]->primitives, pbgp, pnat,
@@ -1414,7 +1417,6 @@ void P_cache_purge(struct chained_cache *queue[], int index, int safe_action)
 	  write_avro_json_record_to_file(f, p_avro_value);
         }
 
-        avro_value_iface_decref(p_avro_iface);
         avro_value_decref(&p_avro_value);
 #else
         if (config.debug) Log(LOG_DEBUG, "DEBUG ( %s/%s ): compose_avro_acct_data(): AVRO object not created due to missing --enable-avro\n", config.name, config.type);
@@ -1499,6 +1501,10 @@ void P_cache_purge(struct chained_cache *queue[], int index, int safe_action)
   if (config.sql_trigger_exec && !safe_action) P_trigger_exec(config.sql_trigger_exec); 
 
   if (empty_pcust) free(empty_pcust);
+
+#ifdef WITH_AVRO
+  if (p_avro_acct_iface) avro_value_iface_decref(p_avro_acct_iface);
+#endif
 }
 
 void P_write_stats_header_formatted(FILE *f, int is_event)
