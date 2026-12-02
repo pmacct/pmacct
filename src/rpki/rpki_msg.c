@@ -1,6 +1,6 @@
 /*  
     pmacct (Promiscuous mode IP Accounting package)
-    pmacct is Copyright (C) 2003-2023 by Paolo Lucente
+    pmacct is Copyright (C) 2003-2026 by Paolo Lucente
 */
 
 /*
@@ -186,7 +186,6 @@ int rpki_info_delete(struct bgp_peer *peer, struct prefix *p, as_t asn, u_int8_t
   struct bgp_table *rib = NULL;
   afi_t afi;
   u_int32_t modulo;
-  u_int8_t end;
 
   if (!m_data || !peer || !p || !rib_v4 || !rib_v6) return ERR;
 
@@ -197,27 +196,25 @@ int rpki_info_delete(struct bgp_peer *peer, struct prefix *p, as_t asn, u_int8_t
   else if (afi == AFI_IP6) rib = rib_v6; 
   else return ERR;
 
-  for (end = MAX(p->prefixlen, maxlen); p->prefixlen <= end; p->prefixlen++) {
-    route = bgp_node_get(peer, rib, p);
+  route = bgp_node_get(peer, rib, p);
 
-    memset(&attr, 0, sizeof(attr));
-    attr.aspath = aspath_parse_ast(peer, asn);
-    attr_new = bgp_attr_intern(peer, &attr);
-    if (attr.aspath) aspath_unintern(peer, attr.aspath);
+  memset(&attr, 0, sizeof(attr));
+  attr.aspath = aspath_parse_ast(peer, asn);
+  attr_new = bgp_attr_intern(peer, &attr);
+  if (attr.aspath) aspath_unintern(peer, attr.aspath);
 
-    /* Check previously received route. */
-    for (ri = route->info[modulo]; ri; ri = ri->next) {
-      if (ri->peer == peer && rpki_attrhash_cmp(ri->attr, attr_new)) {
-	bgp_info_delete(peer, route, ri, modulo);
-	break;
-      }
+  /* Check previously received route. */
+  for (ri = route->info[modulo]; ri; ri = ri->next) {
+    if (ri->peer == peer && rpki_attrhash_cmp(ri->attr, attr_new)) {
+       bgp_info_delete(peer, route, ri, modulo);
+       break;
     }
-
-    bgp_attr_unintern(peer, attr_new);
-
-    /* route_node_get lock */
-    bgp_unlock_node(peer, route);
   }
+
+  bgp_attr_unintern(peer, attr_new);
+
+  /* route_node_get lock */
+  bgp_unlock_node(peer, route);
 
   return SUCCESS;
 }

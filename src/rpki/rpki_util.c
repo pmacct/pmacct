@@ -1,6 +1,6 @@
 /*  
     pmacct (Promiscuous mode IP Accounting package)
-    pmacct is Copyright (C) 2003-2019 by Paolo Lucente
+    pmacct is Copyright (C) 2003-2026 by Paolo Lucente
 */
 
 /*
@@ -37,7 +37,10 @@ int rpki_attrhash_cmp(const void *p1, const void *p2)
   const struct bgp_attr *attr1 = (const struct bgp_attr *)p1;
   const struct bgp_attr *attr2 = (const struct bgp_attr *)p2;
 
-  if (attr1->aspath == attr2->aspath) return TRUE;
+  if (attr1->aspath == attr2->aspath &&
+      attr1->rpki_maxlen == attr2->rpki_maxlen) {
+    return TRUE;
+  }
 
   return FALSE;
 }
