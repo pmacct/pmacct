@@ -1038,11 +1038,22 @@ void skinny_bgp_daemon_online(void)
 	  else {
 	    peer_buf->exp_len = ntohs(bhdr->bgpo_len);
 
-	    /* commit */
-	    if (peer_buf->cur_len == peer_buf->exp_len) {
-	      peer->msglen = peer_buf->exp_len;
+	    if (peer_buf->exp_len > peer_buf->tot_len) {
+	      Log(LOG_WARNING, "WARN ( %s/%s ): [%s] BGP message length %u exceeds receive buffer %u.\n",
+		  config.name, bgp_misc_db->log_str, bgp_peer_str, peer_buf->exp_len, peer_buf->tot_len);
+
+	      peer->msglen = 0;
 	      peer_buf->cur_len = 0;
 	      peer_buf->exp_len = 0;
+	      ret = ERR;
+	    }
+	    else {
+	      /* commit */
+	      if (peer_buf->cur_len == peer_buf->exp_len) {
+	        peer->msglen = peer_buf->exp_len;
+	        peer_buf->cur_len = 0;
+	        peer_buf->exp_len = 0;
+	      }
 	    }
 	  }
 	}
