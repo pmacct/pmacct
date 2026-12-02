@@ -1032,6 +1032,16 @@ int skinny_bmp_daemon(void)
 	    goto select_again;
 	  }
 	}
+	else if (ret == 0 ||
+		 (ret < 0 && errno != EAGAIN && errno != EWOULDBLOCK)) {
+	  Log(LOG_INFO, "INFO ( %s/%s ): [%s] BMP connection reset by peer (%d).\n", config.name, bmp_misc_db->log_str, peer->addr_str, errno);
+
+	  FD_CLR(peer->fd, &bkp_read_descs);
+	  bmp_peer_close(bmpp, FUNC_TYPE_BMP);
+	  recalc_fds = TRUE;
+
+	  goto select_again;
+	}
 
         if (sink_mode) {
 	  goto select_again;
@@ -1040,9 +1050,11 @@ int skinny_bmp_daemon(void)
 
       if (ret <= 0) {
         Log(LOG_INFO, "INFO ( %s/%s ): [%s] BMP connection reset by peer (%d).\n", config.name, bmp_misc_db->log_str, peer->addr_str, errno);
+
         FD_CLR(peer->fd, &bkp_read_descs);
         bmp_peer_close(bmpp, FUNC_TYPE_BMP);
         recalc_fds = TRUE;
+
         goto select_again;
       }
     }
@@ -1064,9 +1076,11 @@ int skinny_bmp_daemon(void)
 
     if (do_term) {
       Log(LOG_INFO, "INFO ( %s/%s ): [%s] BMP Term message received. Closing up.\n", config.name, bmp_misc_db->log_str, peer->addr_str);
+
       FD_CLR(peer->fd, &bkp_read_descs);
       bmp_peer_close(bmpp, FUNC_TYPE_BMP);
       recalc_fds = TRUE;
+
       goto select_again;
     }
   }
