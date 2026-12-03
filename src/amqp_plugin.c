@@ -479,6 +479,10 @@ void amqp_cache_purge(struct chained_cache *queue[], int index, int safe_action)
   Log(LOG_INFO, "INFO ( %s/%s ): *** Purging cache - START (PID: %u) ***\n", config.name, config.type, writer_pid);
   start = time(NULL);
 
+#ifdef WITH_AVRO
+  pm_avro_writer_id_cache(TRUE);
+#endif
+
   if (config.message_broker_output & PRINT_OUTPUT_JSON) {
     if (config.sql_multi_values) {
       json_buf = malloc(config.sql_multi_values);
@@ -842,6 +846,7 @@ void amqp_cache_purge(struct chained_cache *queue[], int index, int safe_action)
 #ifdef WITH_AVRO
   if (p_avro_acct_iface) avro_value_iface_decref(p_avro_acct_iface);
   if (p_avro_buf) free(p_avro_buf);
+  pm_avro_writer_id_cache(FALSE);
 #endif
 }
 
