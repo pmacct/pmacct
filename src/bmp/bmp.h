@@ -187,8 +187,10 @@ struct bmp_stats_hdr {
 
 struct bmp_peer {
   struct bgp_peer self;
-  void *bgp_peers_v4;
-  void *bgp_peers_v6;
+  cdada_map_t *bgp_peers_v4;          /* (peer IP, peer distinguisher) -> struct bgp_peer * */
+  cdada_map_t *bgp_peers_v6;
+  cdada_map_t *bgp_peers_by_addr_v4;  /* peer IP -> struct bgp_peer * (flow-to-peer lookups) */
+  cdada_map_t *bgp_peers_by_addr_v6;
   struct log_notification missing_peer_up;
 };
 

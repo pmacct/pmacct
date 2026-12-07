@@ -33,6 +33,8 @@ struct bgp_peer *bgp_lookup_find_bmp_peer(struct sockaddr *sa, struct xflow_stat
 {
   struct bgp_peer *peer;
   u_int32_t peer_idx, *peer_idx_ptr;
+  struct host_addr sa_addr;
+  u_int16_t sa_port;
   int peers_idx;
 
   peer_idx = 0; peer_idx_ptr = NULL;
@@ -73,18 +75,14 @@ struct bgp_peer *bgp_lookup_find_bmp_peer(struct sockaddr *sa, struct xflow_stat
     if (!bmp_peer_found) {
       
       /* use-case #2: BMP peer being the reflector; XXX: fix caching */
+      memset(&sa_addr, 0, sizeof(sa_addr));
+      sa_to_addr(sa, &sa_addr, &sa_port);
+
       for (peer = NULL, peers_idx = 0; peers_idx < config.bmp_daemon_max_peers; peers_idx++) {
-        void *ret = NULL;
+        struct bgp_peer *found = bmp_bgp_peers_find_by_addr(&bmp_peers[peers_idx], &sa_addr);
 
-        if (sa->sa_family == AF_INET) {
-          ret = pm_tfind(sa, &bmp_peers[peers_idx].bgp_peers_v4, bgp_peer_sa_addr_cmp);
-        }
-        else if (sa->sa_family == AF_INET6) {
-          ret = pm_tfind(sa, &bmp_peers[peers_idx].bgp_peers_v6, bgp_peer_sa_addr_cmp);
-        }
-
-        if (ret) {
-          peer = (*(struct bgp_peer **) ret);
+        if (found) {
+          peer = found;
           break;
         }
       }
