@@ -328,12 +328,11 @@ void bmp_process_msg_peer_up(char **bmp_packet, u_int32_t *len, struct bmp_peer 
   gettimeofday(&bdata.tstamp_arrival, NULL);
 
   struct bmp_log_peer_up blpu;
-  struct bgp_peer bgp_peer_loc, bgp_peer_rem, *bmpp_bgp_peer;
+  struct bgp_peer bgp_peer_loc, bgp_peer_rem, *bmpp_bgp_peer, *stored = NULL;
   struct bmp_chars bmed_bmp;
   struct bgp_msg_data bmd;
   int bgp_open_len, ret2 = 0;
   u_int8_t bgp_msg_type = 0;
-  void *ret = NULL;
 
   /* TLV vars */
   struct bmp_tlv_hdr *bth;
@@ -448,20 +447,13 @@ void bmp_process_msg_peer_up(char **bmp_packet, u_int32_t *len, struct bmp_peer 
   bmpp_bgp_peer->peer_distinguisher = bdata.chars.pd;
 
   /* Search (or create if not existing) the BGP peer structure for this peer_up msg */
-  if (bdata.family == AF_INET) {
-    ret = pm_tsearch(bmpp_bgp_peer, &bmpp->bgp_peers_v4, bgp_peer_cmp_bmp, sizeof(struct bgp_peer));
-  }
-  else if (bdata.family == AF_INET6) {
-    ret = pm_tsearch(bmpp_bgp_peer, &bmpp->bgp_peers_v6, bgp_peer_cmp_bmp, sizeof(struct bgp_peer));
-  }
+  stored = bmp_bgp_peers_add(bmpp, bmpp_bgp_peer);
 
-  if (ret) {
+  if (stored) {
     /* Multiple BMP Peer-Up messages can be received for the same peer identity
      * (addr + peer_distinguisher) - e.g. a router may split a Loc-RIB Peer-Up
      * announcement into several messages, one per AFI/SAFI group, each carrying
      * its own BGP OPEN capabilities. Merge these capabilities. */
-    struct bgp_peer *stored = *(struct bgp_peer **)ret;
-
     afi_t afi;
     safi_t safi;
 
@@ -480,7 +472,7 @@ void bmp_process_msg_peer_up(char **bmp_packet, u_int32_t *len, struct bmp_peer 
       stored->cap_add_paths.safi_max = bmpp_bgp_peer->cap_add_paths.safi_max;
     }
   } else {
-    Log(LOG_WARNING, "WARN ( %s/%s ): [%s] [peer up] tsearch() unable to insert.\n",
+    Log(LOG_WARNING, "WARN ( %s/%s ): [%s] [peer up] bmp_bgp_peers_add() unable to insert.\n",
         config.name, bms->log_str, peer->addr_str);
   }
 
@@ -539,7 +531,6 @@ void bmp_process_msg_peer_down(char **bmp_packet, u_int32_t *len, struct bmp_pee
   struct bmp_data bdata;
   struct bmp_peer_hdr *bph;
   struct bmp_peer_down_hdr *bpdh;
-  void *ret = NULL;
 
   if (!bmpp) return;
 
@@ -677,24 +668,11 @@ void bmp_process_msg_peer_down(char **bmp_packet, u_int32_t *len, struct bmp_pee
   }
 
   /* Find the relevant BGP peer (matching peer_ip and peer_distinguisher) */
-  if (bdata.family == AF_INET) {
-    ret = pm_tfind(&bdata, &bmpp->bgp_peers_v4, bgp_peer_host_addr_peer_dist_cmp);
-  }
-  else if (bdata.family == AF_INET6) {
-    ret = pm_tfind(&bdata, &bmpp->bgp_peers_v6, bgp_peer_host_addr_peer_dist_cmp);
-  }
+  bmpp_bgp_peer = bmp_bgp_peers_find(bmpp, &bdata.peer_ip, &bdata.chars.pd);
 
-  if (ret) {
-    bmpp_bgp_peer = (*(struct bgp_peer **) ret);
-
+  if (bmpp_bgp_peer) {
     bgp_peer_info_delete(bmpp_bgp_peer);
-
-    if (bdata.family == AF_INET) {
-      pm_tdelete(&bdata, &bmpp->bgp_peers_v4, bgp_peer_host_addr_peer_dist_cmp);
-    }
-    else if (bdata.family == AF_INET6) {
-      pm_tdelete(&bdata, &bmpp->bgp_peers_v6, bgp_peer_host_addr_peer_dist_cmp);
-    }
+    bmp_bgp_peers_del(bmpp, bmpp_bgp_peer);
   }
   /* missing BMP peer up message, ie. case of replay/replication of BMP messages */
   else {
@@ -718,7 +696,6 @@ void bmp_process_msg_route_monitor(char **bmp_packet, u_int32_t *len, struct bmp
   struct bmp_peer_hdr *bph;
   int bgp_update_len, ret2 = 0;
   u_int8_t bgp_msg_type = 0;
-  void *ret = NULL;
 
   if (!bmpp) return;
 
@@ -761,15 +738,10 @@ void bmp_process_msg_route_monitor(char **bmp_packet, u_int32_t *len, struct bmp
   gettimeofday(&bdata.tstamp_arrival, NULL);
 
   /* Find the relevant BGP peer (matching peer_ip and peer_distinguisher) */
-  if (bdata.family == AF_INET) {
-    ret = pm_tfind(&bdata, &bmpp->bgp_peers_v4, bgp_peer_host_addr_peer_dist_cmp);
-  }
-  else if (bdata.family == AF_INET6) {
-    ret = pm_tfind(&bdata, &bmpp->bgp_peers_v6, bgp_peer_host_addr_peer_dist_cmp);
-  }
+  bmpp_bgp_peer = bmp_bgp_peers_find(bmpp, &bdata.peer_ip, &bdata.chars.pd);
 
   /* missing BMP peer up message, ie. case of replay/replication of BMP messages */
-  if (!ret) {
+  if (!bmpp_bgp_peer) {
     if (!log_notification_isset(&bmpp->missing_peer_up, bdata.tstamp_arrival.tv_sec)) {
       char peer_ip[INET6_ADDRSTRLEN];
 
@@ -791,7 +763,6 @@ void bmp_process_msg_route_monitor(char **bmp_packet, u_int32_t *len, struct bmp
   char **bgp_pdu_ptrptr = NULL, *bgp_pdu_ptr = NULL;
   u_int32_t *bgp_pdu_lenptr = NULL, bgp_pdu_len;
 
-  bmpp_bgp_peer = (*(struct bgp_peer **) ret);
   memset(&bmd, 0, sizeof(bmd));
   memset(&bmed_bmp, 0, sizeof(bmed_bmp));
 

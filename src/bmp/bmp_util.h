@@ -27,8 +27,12 @@
 /* defines */
 
 /* prototypes */
-extern int bgp_peer_cmp_bmp(const void *, const void *);
-extern int bgp_peer_host_addr_peer_dist_cmp(const void *, const void *);
+extern int bmp_bgp_peers_init(struct bmp_peer *);
+extern void bmp_bgp_peers_destroy(struct bmp_peer *);
+extern struct bgp_peer *bmp_bgp_peers_add(struct bmp_peer *, struct bgp_peer *);
+extern struct bgp_peer *bmp_bgp_peers_find(struct bmp_peer *, struct host_addr *, rd_t *);
+extern struct bgp_peer *bmp_bgp_peers_find_by_addr(struct bmp_peer *, struct host_addr *);
+extern void bmp_bgp_peers_del(struct bmp_peer *, struct bgp_peer *);
 extern struct bgp_peer *bgp_peer_get_bmp(struct bgp_peer *);
 
 extern char *bmp_get_and_check_length(char **, u_int32_t *, u_int32_t);

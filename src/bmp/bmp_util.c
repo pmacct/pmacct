@@ -224,20 +224,248 @@ struct bgp_peer *bgp_peer_get_bmp(struct bgp_peer *peer)
   return NULL;
 }
 
-int bgp_peer_cmp_bmp(const void *a, const void *b)
-{
-  int addr_cmp_res = host_addr_cmp(&((struct bgp_peer *)a)->addr, &((struct bgp_peer *)b)->addr);
-  if (addr_cmp_res != 0) return addr_cmp_res;
+/*
+ * BGP peers learned via BMP Peer Up messages, stored in libcdada maps; for each
+ * BMP peer (router) and address family there are two maps:
+ *
+ *  - bgp_peers_vX:         (peer IP, Peer Distinguisher) -> struct bgp_peer *
+ *                          this map owns the (heap allocated) struct bgp_peer.
+ *  - bgp_peers_by_addr_vX: peer IP -> struct bgp_peer *
+ *                          secondary index used by the flow-to-peer lookup,
+ *                          which has no Peer Distinguisher at hand. If many
+ *                          peers share the same IP (ie. L3VPN), it points to
+ *                          any one of them.
+ *
+ * Keys are explicitly serialized (no padding, no unused union bytes) since
+ * libcdada compares them bytewise.
+ */
+typedef struct bmp_peer_addr_key {
+  u_int8_t family;
+  u_int8_t addr[16];
+} __attribute__ ((packed)) bmp_peer_addr_key_t;
 
-  return memcmp(&((struct bgp_peer *)a)->peer_distinguisher, &((struct bgp_peer *)b)->peer_distinguisher, sizeof(rd_t));
+typedef struct bmp_peer_key {
+  bmp_peer_addr_key_t addr;
+  u_int8_t pd[sizeof(rd_t)];
+} __attribute__ ((packed)) bmp_peer_key_t;
+
+struct bmp_peers_addr_scan {
+  bmp_peer_addr_key_t addr;
+  struct bgp_peer *skip;
+  struct bgp_peer *found;
+};
+
+static int bmp_peer_addr_key_set(bmp_peer_addr_key_t *key, const struct host_addr *addr)
+{
+  memset(key, 0, sizeof(bmp_peer_addr_key_t));
+
+  if (addr->family == AF_INET) {
+    key->family = AF_INET;
+    memcpy(key->addr, &addr->address.ipv4, sizeof(struct in_addr));
+  }
+  else if (addr->family == AF_INET6) {
+    key->family = AF_INET6;
+    memcpy(key->addr, &addr->address.ipv6, sizeof(struct in6_addr));
+  }
+  else return ERR;
+
+  return SUCCESS;
 }
 
-int bgp_peer_host_addr_peer_dist_cmp(const void *a, const void *b)
+static int bmp_peer_key_set(bmp_peer_key_t *key, const struct host_addr *addr, const rd_t *pd)
 {
-  int addr_cmp_res = host_addr_cmp(&((struct bmp_data *)a)->peer_ip, &((struct bgp_peer *)b)->addr);
-  if (addr_cmp_res != 0) return addr_cmp_res;
+  memset(key, 0, sizeof(bmp_peer_key_t));
 
-  return memcmp(&((struct bmp_data *)a)->chars.pd, &((struct bgp_peer *)b)->peer_distinguisher, sizeof(rd_t));
+  if (bmp_peer_addr_key_set(&key->addr, addr) == ERR) return ERR;
+  memcpy(key->pd, pd, sizeof(rd_t));
+
+  return SUCCESS;
+}
+
+static cdada_map_t *bmp_bgp_peers_map(struct bmp_peer *bmpp, u_int8_t family, int by_addr)
+{
+  if (family == AF_INET) return (by_addr ? bmpp->bgp_peers_by_addr_v4 : bmpp->bgp_peers_v4);
+  else if (family == AF_INET6) return (by_addr ? bmpp->bgp_peers_by_addr_v6 : bmpp->bgp_peers_v6);
+
+  return NULL;
+}
+
+static void bmp_bgp_peers_info_delete_cb(const cdada_map_t *map, const void *key, void *val, void *opaque)
+{
+  struct bgp_peer *peer = val;
+
+  if (peer && bgp_select_misc_db(peer->type)) bgp_peer_info_delete(peer);
+}
+
+static void bmp_bgp_peers_free_cb(const cdada_map_t *map, const void *key, void *val, void *opaque)
+{
+  bgp_peer_free(val);
+}
+
+static void bmp_bgp_peers_addr_scan_cb(const cdada_map_t *map, const void *key, void *val, void *opaque)
+{
+  struct bmp_peers_addr_scan *scan = opaque;
+  const bmp_peer_key_t *pkey = key;
+
+  if (!scan->found && val != scan->skip && !memcmp(&pkey->addr, &scan->addr, sizeof(bmp_peer_addr_key_t))) {
+    scan->found = val;
+  }
+}
+
+int bmp_bgp_peers_init(struct bmp_peer *bmpp)
+{
+  if (!bmpp) return ERR;
+
+  if (!bmpp->bgp_peers_v4) bmpp->bgp_peers_v4 = cdada_map_create(bmp_peer_key_t);
+  if (!bmpp->bgp_peers_v6) bmpp->bgp_peers_v6 = cdada_map_create(bmp_peer_key_t);
+  if (!bmpp->bgp_peers_by_addr_v4) bmpp->bgp_peers_by_addr_v4 = cdada_map_create(bmp_peer_addr_key_t);
+  if (!bmpp->bgp_peers_by_addr_v6) bmpp->bgp_peers_by_addr_v6 = cdada_map_create(bmp_peer_addr_key_t);
+
+  if (!bmpp->bgp_peers_v4 || !bmpp->bgp_peers_v6 ||
+      !bmpp->bgp_peers_by_addr_v4 || !bmpp->bgp_peers_by_addr_v6) {
+    bmp_bgp_peers_destroy(bmpp);
+    return ERR;
+  }
+
+  return SUCCESS;
+}
+
+void bmp_bgp_peers_destroy(struct bmp_peer *bmpp)
+{
+  if (!bmpp) return;
+
+  if (bmpp->bgp_peers_v4) cdada_map_traverse(bmpp->bgp_peers_v4, bmp_bgp_peers_info_delete_cb, NULL);
+  if (bmpp->bgp_peers_v6) cdada_map_traverse(bmpp->bgp_peers_v6, bmp_bgp_peers_info_delete_cb, NULL);
+
+  if (bmpp->bgp_peers_v4) {
+    cdada_map_traverse(bmpp->bgp_peers_v4, bmp_bgp_peers_free_cb, NULL);
+    cdada_map_destroy(bmpp->bgp_peers_v4);
+    bmpp->bgp_peers_v4 = NULL;
+  }
+
+  if (bmpp->bgp_peers_v6) {
+    cdada_map_traverse(bmpp->bgp_peers_v6, bmp_bgp_peers_free_cb, NULL);
+    cdada_map_destroy(bmpp->bgp_peers_v6);
+    bmpp->bgp_peers_v6 = NULL;
+  }
+
+  /* secondary indexes do not own the peers */
+  if (bmpp->bgp_peers_by_addr_v4) {
+    cdada_map_destroy(bmpp->bgp_peers_by_addr_v4);
+    bmpp->bgp_peers_by_addr_v4 = NULL;
+  }
+
+  if (bmpp->bgp_peers_by_addr_v6) {
+    cdada_map_destroy(bmpp->bgp_peers_by_addr_v6);
+    bmpp->bgp_peers_by_addr_v6 = NULL;
+  }
+}
+
+/* Returns the stored peer matching (addr, peer_distinguisher) of the supplied
+   one; if none, a copy of the supplied one is stored and returned. NULL on
+   failure. */
+struct bgp_peer *bmp_bgp_peers_add(struct bmp_peer *bmpp, struct bgp_peer *peer)
+{
+  cdada_map_t *map, *idx;
+  struct bgp_peer *stored = NULL;
+  bmp_peer_key_t key;
+  void *val = NULL;
+
+  if (!bmpp || !peer) return NULL;
+
+  map = bmp_bgp_peers_map(bmpp, peer->addr.family, FALSE);
+  idx = bmp_bgp_peers_map(bmpp, peer->addr.family, TRUE);
+  if (!map || !idx) return NULL;
+
+  if (bmp_peer_key_set(&key, &peer->addr, &peer->peer_distinguisher) == ERR) return NULL;
+
+  if (cdada_map_find(map, &key, &val) == CDADA_SUCCESS) return val;
+
+  stored = malloc(sizeof(struct bgp_peer));
+  if (!stored) return NULL;
+  memcpy(stored, peer, sizeof(struct bgp_peer));
+
+  if (cdada_map_insert(map, &key, stored) != CDADA_SUCCESS) {
+    free(stored);
+    return NULL;
+  }
+
+  if (cdada_map_find(idx, &key.addr, NULL) != CDADA_SUCCESS) {
+    if (cdada_map_insert(idx, &key.addr, stored) != CDADA_SUCCESS) {
+      cdada_map_erase(map, &key);
+      free(stored);
+      return NULL;
+    }
+  }
+
+  return stored;
+}
+
+struct bgp_peer *bmp_bgp_peers_find(struct bmp_peer *bmpp, struct host_addr *addr, rd_t *pd)
+{
+  cdada_map_t *map;
+  bmp_peer_key_t key;
+  void *val = NULL;
+
+  if (!bmpp || !addr || !pd) return NULL;
+
+  map = bmp_bgp_peers_map(bmpp, addr->family, FALSE);
+  if (!map || bmp_peer_key_set(&key, addr, pd) == ERR) return NULL;
+
+  if (cdada_map_find(map, &key, &val) != CDADA_SUCCESS) return NULL;
+
+  return val;
+}
+
+struct bgp_peer *bmp_bgp_peers_find_by_addr(struct bmp_peer *bmpp, struct host_addr *addr)
+{
+  cdada_map_t *idx;
+  bmp_peer_addr_key_t key;
+  void *val = NULL;
+
+  if (!bmpp || !addr) return NULL;
+
+  idx = bmp_bgp_peers_map(bmpp, addr->family, TRUE);
+  if (!idx || bmp_peer_addr_key_set(&key, addr) == ERR) return NULL;
+
+  if (cdada_map_find(idx, &key, &val) != CDADA_SUCCESS) return NULL;
+
+  return val;
+}
+
+/* Removes the peer from the maps and frees it; the caller is expected to have
+   cleaned up its route info (bgp_peer_info_delete()) already. */
+void bmp_bgp_peers_del(struct bmp_peer *bmpp, struct bgp_peer *peer)
+{
+  cdada_map_t *map, *idx;
+  bmp_peer_key_t key;
+  void *val = NULL;
+
+  if (!bmpp || !peer) return;
+
+  map = bmp_bgp_peers_map(bmpp, peer->addr.family, FALSE);
+  idx = bmp_bgp_peers_map(bmpp, peer->addr.family, TRUE);
+  if (!map || !idx) return;
+
+  if (bmp_peer_key_set(&key, &peer->addr, &peer->peer_distinguisher) == ERR) return;
+
+  cdada_map_erase(map, &key);
+
+  if (cdada_map_find(idx, &key.addr, &val) == CDADA_SUCCESS && val == peer) {
+    struct bmp_peers_addr_scan scan;
+
+    cdada_map_erase(idx, &key.addr);
+
+    /* re-point the secondary index to another peer with the same IP, if any */
+    memset(&scan, 0, sizeof(scan));
+    memcpy(&scan.addr, &key.addr, sizeof(bmp_peer_addr_key_t));
+    scan.skip = peer;
+    cdada_map_traverse(map, bmp_bgp_peers_addr_scan_cb, &scan);
+
+    if (scan.found) cdada_map_insert(idx, &key.addr, scan.found);
+  }
+
+  bgp_peer_free(peer);
 }
 
 struct bgp_peer *bmp_sync_loc_rem_peers(struct bgp_peer *bgp_peer_loc, struct bgp_peer *bgp_peer_rem)
@@ -298,6 +526,8 @@ int bmp_peer_init(struct bmp_peer *bmpp, int type)
   ret = bgp_peer_init(&bmpp->self, type, BGP_BUFFER_SIZE);
   log_notification_init(&bmpp->missing_peer_up);
 
+  if (!ret && bmp_bgp_peers_init(bmpp) == ERR) ret = ERR;
+
   return ret;
 }
 
@@ -313,11 +543,7 @@ void bmp_peer_close(struct bmp_peer *bmpp, int type)
 
   if (!bms) return;
 
-  pm_twalk(bmpp->bgp_peers_v4, bgp_peers_bintree_walk_delete, NULL);
-  pm_twalk(bmpp->bgp_peers_v6, bgp_peers_bintree_walk_delete, NULL);
-
-  pm_tdestroy(&bmpp->bgp_peers_v4, bgp_peer_free);
-  pm_tdestroy(&bmpp->bgp_peers_v6, bgp_peer_free);
+  bmp_bgp_peers_destroy(bmpp);
 
   if (bms->dump_file || bms->dump_amqp_routing_key || bms->dump_kafka_topic) {
     bmp_dump_close_peer(peer);
