@@ -57,10 +57,7 @@ void telemetry_peer_close(telemetry_peer *peer, int type)
   }
 
   if (config.telemetry_port_udp || yp_udp_notif_input || grpc_collector_input) {
-    telemetry_peer_cache tpc;
-
-    memcpy(&tpc.addr, &peer->addr, sizeof(struct host_addr));
-    pm_tdelete(&tpc, &telemetry_peers_cache, telemetry_tpc_addr_cmp);
+    telemetry_peers_cache_del(&peer->addr);
 
     peer->fd = ERR; /* dirty trick to prevent close() a valid fd in bgp_peer_close() */
   }
@@ -118,9 +115,93 @@ u_int16_t telemetry_cisco_hdr_v1_get_encap(telemetry_peer *peer)
   return encap;
 }
 
-int telemetry_tpc_addr_cmp(const void *a, const void *b)
+/*
+ * Peers cache (UDP, UDP-Notif and gRPC inputs): peer IP -> telemetry_peer_cache
+ * (heap allocated; carrying the index in the telemetry_peers array). The key is
+ * explicitly serialized (no padding, no unused union bytes) since libcdada
+ * compares keys bytewise.
+ */
+typedef struct telemetry_peer_cache_key {
+  u_int8_t family;
+  u_int8_t addr[16];
+} __attribute__ ((packed)) telemetry_peer_cache_key_t;
+
+static int telemetry_peer_cache_key_set(telemetry_peer_cache_key_t *key, const struct host_addr *addr)
 {
-  return host_addr_cmp(&((telemetry_peer_cache *)a)->addr, &((telemetry_peer_cache *)b)->addr);
+  memset(key, 0, sizeof(telemetry_peer_cache_key_t));
+
+  if (addr->family == AF_INET) {
+    key->family = AF_INET;
+    memcpy(key->addr, &addr->address.ipv4, sizeof(struct in_addr));
+  }
+  else if (addr->family == AF_INET6) {
+    key->family = AF_INET6;
+    memcpy(key->addr, &addr->address.ipv6, sizeof(struct in6_addr));
+  }
+  else return ERR;
+
+  return SUCCESS;
+}
+
+int telemetry_peers_cache_init(void)
+{
+  if (!telemetry_peers_cache) telemetry_peers_cache = cdada_map_create(telemetry_peer_cache_key_t);
+
+  return (telemetry_peers_cache ? SUCCESS : ERR);
+}
+
+/* Adds the peer to the cache; an already existing entry is left untouched */
+int telemetry_peers_cache_add(struct host_addr *addr, int index)
+{
+  telemetry_peer_cache_key_t key;
+  telemetry_peer_cache *tpc;
+
+  if (!telemetry_peers_cache || !addr) return ERR;
+  if (telemetry_peer_cache_key_set(&key, addr) == ERR) return ERR;
+
+  if (cdada_map_find(telemetry_peers_cache, &key, NULL) == CDADA_SUCCESS) return SUCCESS;
+
+  tpc = malloc(sizeof(telemetry_peer_cache));
+  if (!tpc) return ERR;
+
+  memset(tpc, 0, sizeof(telemetry_peer_cache));
+  memcpy(&tpc->addr, addr, sizeof(struct host_addr));
+  tpc->index = index;
+
+  if (cdada_map_insert(telemetry_peers_cache, &key, tpc) != CDADA_SUCCESS) {
+    free(tpc);
+    return ERR;
+  }
+
+  return SUCCESS;
+}
+
+/* Returns the index in the telemetry_peers array, ERR if not found */
+int telemetry_peers_cache_find(struct host_addr *addr)
+{
+  telemetry_peer_cache_key_t key;
+  void *val = NULL;
+
+  if (!telemetry_peers_cache || !addr) return ERR;
+  if (telemetry_peer_cache_key_set(&key, addr) == ERR) return ERR;
+
+  if (cdada_map_find(telemetry_peers_cache, &key, &val) != CDADA_SUCCESS) return ERR;
+
+  return ((telemetry_peer_cache *) val)->index;
+}
+
+void telemetry_peers_cache_del(struct host_addr *addr)
+{
+  telemetry_peer_cache_key_t key;
+  void *val = NULL;
+
+  if (!telemetry_peers_cache || !addr) return;
+  if (telemetry_peer_cache_key_set(&key, addr) == ERR) return;
+
+  if (cdada_map_find(telemetry_peers_cache, &key, &val) != CDADA_SUCCESS) return;
+
+  cdada_map_erase(telemetry_peers_cache, &key);
+  free(val);
 }
 
 void telemetry_link_misc_structs(telemetry_misc_structs *tms)
