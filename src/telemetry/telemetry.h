@@ -185,7 +185,7 @@ extern int telemetry_tag_find(struct id_table *, telemetry_tag_t *, pm_id_t *, p
 extern telemetry_misc_structs *telemetry_misc_db;
 
 extern telemetry_peer *telemetry_peers;
-extern void *telemetry_peers_cache;
+extern cdada_map_t *telemetry_peers_cache;
 extern telemetry_peer_timeout *telemetry_peers_timeout;
 extern int yp_udp_notif_input, grpc_collector_input;
 extern telemetry_tag_t telemetry_logdump_tag;

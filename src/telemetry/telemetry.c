@@ -41,7 +41,7 @@
 thread_pool_t *telemetry_pool;
 telemetry_misc_structs *telemetry_misc_db;
 telemetry_peer *telemetry_peers;
-void *telemetry_peers_cache;
+cdada_map_t *telemetry_peers_cache;
 telemetry_peer_timeout *telemetry_peers_timeout;
 int yp_udp_notif_input = 0, grpc_collector_input = 0;
 telemetry_tag_t telemetry_logdump_tag;
@@ -72,7 +72,7 @@ void telemetry_wrapper(void)
 int telemetry_daemon(void *t_data_void)
 {
   struct telemetry_data *t_data = t_data_void;
-  telemetry_peer_cache tpc;
+  struct host_addr tpc_addr;
 
   int ret, rc, peers_idx, allowed, yes=1;
   int peers_idx_rr = 0, max_peers_idx = 0, peers_num = 0;
@@ -154,7 +154,11 @@ int telemetry_daemon(void *t_data_void)
   memset(&client, 0, sizeof(client));
   memset(&allow, 0, sizeof(struct hosts_table));
   clen = sizeof(client);
-  telemetry_peers_cache = NULL;
+  if (telemetry_peers_cache_init() == ERR) {
+    Log(LOG_ERR, "ERROR ( %s/%s ): Unable to create the telemetry peers cache. Terminating.\n", config.name, t_data->log_str);
+    exit_gracefully(1);
+  }
+
   last_peers_timeout_check = FALSE;
 
   telemetry_misc_db = &inter_domain_misc_dbs[FUNC_TYPE_TELEMETRY];
@@ -878,17 +882,16 @@ int telemetry_daemon(void *t_data_void)
 
       /* XXX: UDP, UDP-Notif and gRPC cases may be optimized further */
       if (config.telemetry_port_udp || yp_udp_notif_input || grpc_collector_input) {
-        telemetry_peer_cache *tpc_ret;
+        int tpc_index;
         u_int16_t client_port;
 
-        sa_to_addr((struct sockaddr *)&client, &tpc.addr, &client_port);
-        tpc_ret = pm_tfind(&tpc, &telemetry_peers_cache, telemetry_tpc_addr_cmp);
+        memset(&tpc_addr, 0, sizeof(tpc_addr));
+        sa_to_addr((struct sockaddr *)&client, &tpc_addr, &client_port);
+        tpc_index = telemetry_peers_cache_find(&tpc_addr);
 
-        if (tpc_ret) {
-          telemetry_peer_cache *tpc_peer = (*(telemetry_peer_cache **) tpc_ret);
-
-          peer = &telemetry_peers[tpc_peer->index];
-          telemetry_peers_timeout[tpc_peer->index].last_msg = t_data->now;
+        if (tpc_index != ERR) {
+          peer = &telemetry_peers[tpc_index];
+          telemetry_peers_timeout[tpc_index].last_msg = t_data->now;
 
           goto read_data;
         }
@@ -904,11 +907,10 @@ int telemetry_daemon(void *t_data_void)
             recalc_fds = TRUE; // XXX: do we need this for the UDP-Notif and gRPC cases?
 
             if (config.telemetry_port_udp || yp_udp_notif_input || grpc_collector_input) {
-              tpc.index = peers_idx;
               telemetry_peers_timeout[peers_idx].last_msg = t_data->now;
 
-              if (!pm_tsearch(&tpc, &telemetry_peers_cache, telemetry_tpc_addr_cmp, sizeof(telemetry_peer_cache)))
-                Log(LOG_WARNING, "WARN ( %s/%s ): tsearch() unable to insert in peers cache.\n", config.name, t_data->log_str);
+              if (telemetry_peers_cache_add(&tpc_addr, peers_idx) == ERR)
+                Log(LOG_WARNING, "WARN ( %s/%s ): unable to insert in peers cache.\n", config.name, t_data->log_str);
             }
           }
 
