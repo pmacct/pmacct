@@ -42,6 +42,27 @@ int bgp_afi2family (int afi)
   return AF_UNSPEC;
 }
 
+/* Whether NLRI of this message carry a Path Identifier (RFC 7911) */
+int bgp_peer_add_paths_on_wire(struct bgp_msg_data *bmd, afi_t afi, safi_t safi)
+{
+  struct bgp_peer *peer;
+  u_int8_t cap;
+
+  if (!bmd || !(peer = bmd->peer)) return FALSE;
+  if (afi >= AFI_MAX || safi >= SAFI_MAX) return FALSE;
+
+  cap = peer->cap_add_paths.cap[afi][safi];
+  if (!cap) return FALSE;
+
+  /* BMP: ADD-PATH may be negotiated in one direction only */
+  if (peer->type == FUNC_TYPE_BMP) {
+    if (bmd->is_out) return (cap & BMP_ADD_PATH_OUT) ? TRUE : FALSE;
+    else return (cap & BMP_ADD_PATH_IN) ? TRUE : FALSE;
+  }
+
+  return TRUE;
+}
+
 u_int16_t bgp_rd_type_get(u_int16_t type)
 {
   return (type & RD_TYPE_MASK);

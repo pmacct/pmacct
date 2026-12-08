@@ -441,7 +441,7 @@ void bmp_process_msg_peer_up(char **bmp_packet, u_int32_t *len, struct bmp_peer 
   bmp_get_and_check_length(bmp_packet, len, bgp_open_len);
   memcpy(&bgp_peer_rem.addr, &bdata.peer_ip, sizeof(struct host_addr));
 
-  bmpp_bgp_peer = bmp_sync_loc_rem_peers(&bgp_peer_loc, &bgp_peer_rem);
+  bmpp_bgp_peer = bmp_sync_loc_rem_peers(&bgp_peer_loc, &bgp_peer_rem, bdata.chars.is_loc);
   bmpp_bgp_peer->log = bmpp->self.log;
   bmpp_bgp_peer->bmp_se = bmpp; /* using bmp_se field to back-point a BGP peer to its parent BMP peer */
 
@@ -796,6 +796,7 @@ void bmp_process_msg_route_monitor(char **bmp_packet, u_int32_t *len, struct bmp
   memset(&bmed_bmp, 0, sizeof(bmed_bmp));
 
   bmd.peer = bmpp_bgp_peer;
+  bmd.is_out = bdata.chars.is_out;
   bmd.extra.id = BGP_MSG_EXTRA_DATA_BMP;
   bmd.extra.len = sizeof(bmed_bmp);
   bmd.extra.data = &bmed_bmp;

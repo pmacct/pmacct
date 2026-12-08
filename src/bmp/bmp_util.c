@@ -240,47 +240,51 @@ int bgp_peer_host_addr_peer_dist_cmp(const void *a, const void *b)
   return memcmp(&((struct bmp_data *)a)->chars.pd, &((struct bgp_peer *)b)->peer_distinguisher, sizeof(rd_t));
 }
 
-struct bgp_peer *bmp_sync_loc_rem_peers(struct bgp_peer *bgp_peer_loc, struct bgp_peer *bgp_peer_rem)
+struct bgp_peer *bmp_sync_loc_rem_peers(struct bgp_peer *bgp_peer_loc, struct bgp_peer *bgp_peer_rem, int is_loc_rib)
 {
   if (!bgp_peer_loc || !bgp_peer_rem) return NULL;
 
   if (!bgp_peer_loc->cap_4as.is_used || !bgp_peer_rem->cap_4as.is_used) bgp_peer_rem->cap_4as.is_used = FALSE;
 
-  /* XXX: since BGP OPENs are fabricated, we assume that if remote
-     peer is marked as able to send ADD-PATH capability, the local
-     pper will be able to receive it just fine */
-
-  /* Checking peers do agree on add-path capability; above comment
-     left for historical reference in case checks below have to be
-     further fine tuned */
+  /* ADD-PATH (RFC 7911) is negotiated per direction. In a BMP Peer Up
+     the Sent OPEN is the monitored (local) router's, the Received OPEN
+     is the remote peer's. Path Identifiers are present in:
+     - routes remote -> local (Adj-RIB-In) if remote can Send and local
+       can Receive;
+     - routes local -> remote (Adj-RIB-Out) if local can Send and remote
+       can Receive.
+     For Loc-RIB (RFC 9069) both OPENs are fabricated copies of each other
+     and the capability being present means Path Identifiers are in use.
+     The result is stored in bgp_peer_rem as BMP_ADD_PATH_IN / _OUT flags */
   {
     afi_t afi, afi_max;
     safi_t safi, safi_max;
+    u_int8_t loc, rem, dir;
 
-    if (bgp_peer_loc->cap_add_paths.afi_max > bgp_peer_rem->cap_add_paths.afi_max) {
-     afi_max = bgp_peer_loc->cap_add_paths.afi_max;
-    }
-    else {
-     afi_max = bgp_peer_rem->cap_add_paths.afi_max;
-    }
+    afi_max = MAX(bgp_peer_loc->cap_add_paths.afi_max, bgp_peer_rem->cap_add_paths.afi_max);
+    safi_max = MAX(bgp_peer_loc->cap_add_paths.safi_max, bgp_peer_rem->cap_add_paths.safi_max);
 
-    if (bgp_peer_loc->cap_add_paths.safi_max > bgp_peer_rem->cap_add_paths.safi_max) {
-     safi_max = bgp_peer_loc->cap_add_paths.safi_max;
-    }
-    else {
-     safi_max = bgp_peer_rem->cap_add_paths.safi_max;
-    }
+    for (afi = 0; afi <= afi_max && afi < AFI_MAX; afi++) {
+      for (safi = 0; safi <= safi_max && safi < SAFI_MAX; safi++) {
+	loc = bgp_peer_loc->cap_add_paths.cap[afi][safi];
+	rem = bgp_peer_rem->cap_add_paths.cap[afi][safi];
+	dir = 0;
 
-    for (afi = 0; afi <= afi_max; afi++) {
-      for (safi = 0; safi <= safi_max; safi++) {
-        if ((bgp_peer_loc->cap_add_paths.cap[afi][safi] && !bgp_peer_rem->cap_add_paths.cap[afi][safi]) ||
-	    (!bgp_peer_loc->cap_add_paths.cap[afi][safi] && bgp_peer_rem->cap_add_paths.cap[afi][safi]) ||
-	    bgp_peer_rem->cap_add_paths.cap[afi][safi] == 1 /* receive only */) {
-	  bgp_peer_loc->cap_add_paths.cap[afi][safi] = FALSE;
-	  bgp_peer_rem->cap_add_paths.cap[afi][safi] = FALSE;
-        }
+	if (is_loc_rib) {
+	  if (loc || rem) dir |= BMP_ADD_PATH_IN;
+	}
+	else {
+	  if ((rem & BGP_ADD_PATH_SEND) && (loc & BGP_ADD_PATH_RECEIVE)) dir |= BMP_ADD_PATH_IN;
+	  if ((loc & BGP_ADD_PATH_SEND) && (rem & BGP_ADD_PATH_RECEIVE)) dir |= BMP_ADD_PATH_OUT;
+	}
+
+	bgp_peer_loc->cap_add_paths.cap[afi][safi] = dir;
+	bgp_peer_rem->cap_add_paths.cap[afi][safi] = dir;
       }
     }
+
+    bgp_peer_rem->cap_add_paths.afi_max = afi_max;
+    bgp_peer_rem->cap_add_paths.safi_max = safi_max;
   }
 
   bgp_peer_rem->type = FUNC_TYPE_BMP;

@@ -34,7 +34,7 @@ extern struct bgp_peer *bgp_peer_get_bmp(struct bgp_peer *);
 extern char *bmp_get_and_check_length(char **, u_int32_t *, u_int32_t);
 extern int bmp_jump_offset(char **, u_int32_t *, u_int32_t);
 extern void bmp_link_misc_structs(struct bgp_misc_structs *);
-extern struct bgp_peer *bmp_sync_loc_rem_peers(struct bgp_peer *, struct bgp_peer *);
+extern struct bgp_peer *bmp_sync_loc_rem_peers(struct bgp_peer *, struct bgp_peer *, int);
 extern int bmp_peer_init(struct bmp_peer *, int);
 extern void bmp_peer_close(struct bmp_peer *, int);
 
