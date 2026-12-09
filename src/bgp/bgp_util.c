@@ -1642,46 +1642,6 @@ void bgp_peer_free(void *a)
   free((char *)a);
 }
 
-int bgp_peers_bintree_walk_print(const void *nodep, const pm_VISIT which, const int depth, void *extra)
-{
-  struct bgp_misc_structs *bms;
-  struct bgp_peer *peer;
-  char peer_str[INET6_ADDRSTRLEN];
-
-  peer = (*(struct bgp_peer **) nodep);
-  bms = bgp_select_misc_db(peer->type);
-
-  if (!bms) return FALSE;
-
-  if (!peer) Log(LOG_INFO, "INFO ( %s/%s ): bgp_peers_bintree_walk_print(): null\n", config.name, bms->log_str);
-  else {
-    addr_to_str(peer_str, &peer->addr);
-    Log(LOG_INFO, "INFO ( %s/%s ): bgp_peers_bintree_walk_print(): %s\n", config.name, bms->log_str, peer_str);
-  }
-
-  return TRUE;
-}
-
-int bgp_peers_bintree_walk_delete(const void *nodep, const pm_VISIT which, const int depth, void *extra)
-{
-  struct bgp_misc_structs *bms;
-  struct bgp_peer *peer;
-
-  peer = (*(struct bgp_peer **) nodep);
-
-  if (!peer) return FALSE;
-
-  bms = bgp_select_misc_db(peer->type);
-
-  if (!bms) return FALSE;
-
-  bgp_peer_info_delete(peer);
-
-  // XXX: count tree elements to index and free() later
-
-  return TRUE;
-}
-
 int bgp_router_id_check(struct bgp_msg_data *bmd)
 {
   struct bgp_peer *peer = bmd->peer;

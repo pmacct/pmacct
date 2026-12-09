@@ -1,6 +1,6 @@
 /*  
     pmacct (Promiscuous mode IP Accounting package)
-    pmacct is Copyright (C) 2003-2025 by Paolo Lucente
+    pmacct is Copyright (C) 2003-2026 by Paolo Lucente
 */
 
 /*
@@ -105,8 +105,6 @@ extern int bgp_peer_cmp(const void *, const void *);
 extern int bgp_peer_host_addr_cmp(const void *, const void *);
 extern int bgp_peer_sa_addr_cmp(const void *, const void *);
 extern void bgp_peer_free(void *);
-extern int bgp_peers_bintree_walk_print(const void *, const pm_VISIT, const int, void *);
-extern int bgp_peers_bintree_walk_delete(const void *, const pm_VISIT, const int, void *);
 
 extern unsigned int attrhash_key_make(void *);
 extern int attrhash_cmp(const void *, const void *);

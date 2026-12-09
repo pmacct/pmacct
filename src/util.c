@@ -1976,34 +1976,6 @@ void *pm_malloc(size_t size)
   return obj;
 }
 
-void *pm_tsearch(const void *key, void **rootp, int (*compar)(const void *key1, const void *key2), size_t alloc_size)
-{
-  void *alloc_key, *ret_key;
-
-  if (alloc_size) {
-    alloc_key = malloc(alloc_size);
-    memcpy(alloc_key, key, alloc_size);
-    ret_key = __pm_tsearch(alloc_key, rootp, compar);
-
-    if ((*(void **) ret_key) != alloc_key) free(alloc_key);
-
-    return ret_key;
-  }
-  else return __pm_tsearch(key, rootp, compar); 
-}
-
-void pm_tdestroy(void **root, void (*free_node)(void *nodep))
-{
-  /* in implementations where tdestroy() is not defined, tdelete() against
-     the root node of the tree would destroy also the last few remaining
-     bits */
-#if (defined HAVE_TDESTROY)
-  __pm_tdestroy((*root), free_node);
-#endif
-
-  (*root) = NULL;
-}
-
 void load_allow_file(char *filename, struct hosts_table *t)
 {
   struct stat st;
