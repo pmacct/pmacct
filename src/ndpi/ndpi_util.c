@@ -62,6 +62,7 @@ struct pm_ndpi_workflow *pm_ndpi_workflow_init(void)
 {
     
   NDPI_PROTOCOL_BITMASK all;
+  u_int32_t idx;
     
   struct ndpi_detection_module_struct *module = ndpi_init_detection_module(NULL); // pm_ndpi_init_prefs);
   struct pm_ndpi_workflow *workflow = ndpi_calloc(1, sizeof(struct pm_ndpi_workflow));
@@ -105,7 +106,20 @@ struct pm_ndpi_workflow *pm_ndpi_workflow_init(void)
     exit_gracefully(1);
   }
 
-  workflow->ndpi_flows_root = ndpi_calloc(workflow->prefs.num_roots, sizeof(void *));
+  workflow->ndpi_flows_root = ndpi_calloc(workflow->prefs.num_roots, sizeof(cdada_map_t *));
+  if (!workflow->ndpi_flows_root) {
+    Log(LOG_ERR, "ERROR ( %s/core ): nDPI flows maps allocation failed.\n", config.name);
+    exit_gracefully(1);
+  }
+
+  for (idx = 0; idx < workflow->prefs.num_roots; idx++) {
+    workflow->ndpi_flows_root[idx] = cdada_map_create(pm_ndpi_flow_key_t);
+
+    if (!workflow->ndpi_flows_root[idx]) {
+      Log(LOG_ERR, "ERROR ( %s/core ): nDPI flows map creation failed.\n", config.name);
+      exit_gracefully(1);
+    }
+  }
     
   // enable all protocols
   NDPI_BITMASK_SET_ALL(all);

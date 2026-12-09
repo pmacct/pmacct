@@ -1,6 +1,6 @@
 /*
     pmacct (Promiscuous mode IP Accounting package)
-    pmacct is Copyright (C) 2003-2025 by Paolo Lucente
+    pmacct is Copyright (C) 2003-2026 by Paolo Lucente
 */
 
 /*
@@ -52,19 +52,17 @@ void pm_ndpi_free_flow_info_half(struct pm_ndpi_flow_info *flow)
   }
 }
 
-int pm_ndpi_workflow_node_cmp(const void *a, const void *b)
+static void pm_ndpi_flow_key_set(pm_ndpi_flow_key_t *key, u_int16_t vlan_id, u_int32_t lower_ip, u_int16_t lower_port,
+				 u_int32_t upper_ip, u_int16_t upper_port, u_int8_t protocol)
 {
-  struct pm_ndpi_flow_info *fa = (struct pm_ndpi_flow_info*)a;
-  struct pm_ndpi_flow_info *fb = (struct pm_ndpi_flow_info*)b;
+  memset(key, 0, sizeof(pm_ndpi_flow_key_t));
 
-  if(fa->vlan_id   < fb->vlan_id  )   return(-1); else { if(fa->vlan_id   > fb->vlan_id    ) return(1); }
-  if(fa->lower_ip   < fb->lower_ip  ) return(-1); else { if(fa->lower_ip   > fb->lower_ip  ) return(1); }
-  if(fa->lower_port < fb->lower_port) return(-1); else { if(fa->lower_port > fb->lower_port) return(1); }
-  if(fa->upper_ip   < fb->upper_ip  ) return(-1); else { if(fa->upper_ip   > fb->upper_ip  ) return(1); }
-  if(fa->upper_port < fb->upper_port) return(-1); else { if(fa->upper_port > fb->upper_port) return(1); }
-  if(fa->protocol   < fb->protocol  ) return(-1); else { if(fa->protocol   > fb->protocol  ) return(1); }
-
-  return(0);
+  key->vlan_id = vlan_id;
+  key->lower_ip = lower_ip;
+  key->lower_port = lower_port;
+  key->upper_ip = upper_ip;
+  key->upper_port = upper_port;
+  key->protocol = protocol;
 }
 
 struct pm_ndpi_flow_info *pm_ndpi_get_flow_info(struct pm_ndpi_workflow *workflow,
@@ -90,8 +88,9 @@ struct pm_ndpi_flow_info *pm_ndpi_get_flow_info(struct pm_ndpi_workflow *workflo
   u_int32_t upper_ip;
   u_int16_t lower_port;
   u_int16_t upper_port;
-  struct pm_ndpi_flow_info flow;
-  void *ret;
+  pm_ndpi_flow_key_t key;
+  cdada_map_t *map;
+  void *ret = NULL;
   u_int8_t *l4;
 
   /* IPv4 fragments handling */
@@ -185,9 +184,7 @@ struct pm_ndpi_flow_info *pm_ndpi_get_flow_info(struct pm_ndpi_workflow *workflo
     upper_port = 0;
   }
 
-  flow.protocol = iph->protocol, flow.vlan_id = vlan_id;
-  flow.lower_ip = lower_ip, flow.upper_ip = upper_ip;
-  flow.lower_port = lower_port, flow.upper_port = upper_port;
+  pm_ndpi_flow_key_set(&key, vlan_id, lower_ip, lower_port, upper_ip, upper_port, iph->protocol);
 
 /*
   Log(LOG_DEBUG, "DEBUG ( %s/core ): "pm_ndpi_get_flow_info(): [%u][%u:%u <-> %u:%u]\n",
@@ -195,7 +192,8 @@ struct pm_ndpi_flow_info *pm_ndpi_get_flow_info(struct pm_ndpi_workflow *workflo
 */
 
   idx = (vlan_id + lower_ip + upper_ip + iph->protocol + lower_port + upper_port) % workflow->prefs.num_roots;
-  ret = pm_tfind(&flow, &workflow->ndpi_flows_root[idx], pm_ndpi_workflow_node_cmp);
+  map = workflow->ndpi_flows_root[idx];
+  if (cdada_map_find(map, &key, &ret) != CDADA_SUCCESS) ret = NULL;
 
   if (ret == NULL) {
     if (workflow->stats.ndpi_flow_count == workflow->prefs.max_ndpi_flows) {
@@ -239,7 +237,14 @@ struct pm_ndpi_flow_info *pm_ndpi_get_flow_info(struct pm_ndpi_workflow *workflo
       }
       else memset(newflow->dst_id, 0, SIZEOF_ID_STRUCT);
 
-      pm_tsearch(newflow, &workflow->ndpi_flows_root[idx], pm_ndpi_workflow_node_cmp, 0); /* Add */
+      if (cdada_map_insert(map, &key, newflow) != CDADA_SUCCESS) { /* Add */
+	Log(LOG_WARNING, "WARN ( %s/core ): pm_ndpi_get_flow_info() unable to insert flow in the flows map.\n", config.name);
+	pm_ndpi_free_flow_info_half(newflow);
+	ndpi_free(newflow);
+
+	return NULL;
+      }
+
       workflow->stats.ndpi_flow_count++;
 
       *src = newflow->src_id, *dst = newflow->dst_id;
@@ -248,7 +253,7 @@ struct pm_ndpi_flow_info *pm_ndpi_get_flow_info(struct pm_ndpi_workflow *workflo
     }
   }
   else {
-    struct pm_ndpi_flow_info *flow = *(struct pm_ndpi_flow_info**)ret;
+    struct pm_ndpi_flow_info *flow = (struct pm_ndpi_flow_info *) ret;
 
     if (flow->lower_ip == lower_ip && flow->upper_ip == upper_ip
        && flow->lower_port == lower_port && flow->upper_port == upper_port)
@@ -461,25 +466,21 @@ u_int16_t pm_ndpi_node_guess_undetected_protocol(struct pm_ndpi_workflow *workfl
 /*
  * Idle Scan Walker
  */
-int pm_ndpi_node_idle_scan_walker(const void *node, const pm_VISIT which, const int depth, void *user_data)
+void pm_ndpi_node_idle_scan_walker(const cdada_map_t *map, const void *key, void *val, void *user_data)
 {
-  struct pm_ndpi_flow_info *flow = *(struct pm_ndpi_flow_info **) node;
+  struct pm_ndpi_flow_info *flow = (struct pm_ndpi_flow_info *) val;
   struct pm_ndpi_workflow *workflow = (struct pm_ndpi_workflow *) user_data;
 
-  if (!flow || !workflow) return FALSE;
+  if (!flow || !workflow) return;
 
-  if (workflow->num_idle_flows == workflow->prefs.idle_scan_budget) return FALSE;
+  if (workflow->num_idle_flows == workflow->prefs.idle_scan_budget) return;
 
-  if ((which == (pm_VISIT)ndpi_preorder) || (which == (pm_VISIT)ndpi_leaf)) { /* Avoid walking the same node multiple times */
-    /* expire Idle and TCP finished flows */
-    if ((flow->last_seen + workflow->prefs.idle_max_time < workflow->last_time) ||
-	(flow->tcp_finished == TRUE)) {
-      /* adding to a queue (we can't delete it from the tree inline) */
-      workflow->idle_flows[workflow->num_idle_flows++] = flow;
-    }
+  /* expire Idle and TCP finished flows */
+  if ((flow->last_seen + workflow->prefs.idle_max_time < workflow->last_time) ||
+      (flow->tcp_finished == TRUE)) {
+    /* adding to a queue (we can't delete it from the map inline) */
+    workflow->idle_flows[workflow->num_idle_flows++] = flow;
   }
-
-  return TRUE;
 }
 
 void pm_ndpi_idle_flows_cleanup(struct pm_ndpi_workflow *workflow)
@@ -487,17 +488,25 @@ void pm_ndpi_idle_flows_cleanup(struct pm_ndpi_workflow *workflow)
   if (!workflow) return;
 
   if ((workflow->last_idle_scan_time + workflow->prefs.idle_scan_period) < workflow->last_time) {
+    cdada_map_t *map = workflow->ndpi_flows_root[workflow->idle_scan_idx];
+    pm_ndpi_flow_key_t key;
+    struct pm_ndpi_flow_info *idle_flow;
+
     /* scan for idle flows */
-    pm_twalk(workflow->ndpi_flows_root[workflow->idle_scan_idx], pm_ndpi_node_idle_scan_walker, workflow);
+    cdada_map_traverse(map, pm_ndpi_node_idle_scan_walker, workflow);
 
     /* remove idle flows (unfortunately we cannot do this inline) */
     while (workflow->num_idle_flows > 0) {
-      /* search and delete the idle flow from the "ndpi_flow_root" (see struct reader thread) - here flows are the node of a b-tree */
-      pm_tdelete(workflow->idle_flows[--workflow->num_idle_flows], &workflow->ndpi_flows_root[workflow->idle_scan_idx], pm_ndpi_workflow_node_cmp);
+      idle_flow = workflow->idle_flows[--workflow->num_idle_flows];
+
+      /* search and delete the idle flow from the map of the current root */
+      pm_ndpi_flow_key_set(&key, idle_flow->vlan_id, idle_flow->lower_ip, idle_flow->lower_port,
+			   idle_flow->upper_ip, idle_flow->upper_port, idle_flow->protocol);
+      cdada_map_erase(map, &key);
 
       /* free the memory associated to idle flow in "idle_flows" - (see struct reader thread)*/
-      pm_ndpi_free_flow_info_half(workflow->idle_flows[workflow->num_idle_flows]);
-      ndpi_free(workflow->idle_flows[workflow->num_idle_flows]);
+      pm_ndpi_free_flow_info_half(idle_flow);
+      ndpi_free(idle_flow);
       workflow->stats.ndpi_flow_count--;
     }
 

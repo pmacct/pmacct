@@ -1,6 +1,6 @@
 /*
     pmacct (Promiscuous mode IP Accounting package)
-    pmacct is Copyright (C) 2003-2025 by Paolo Lucente
+    pmacct is Copyright (C) 2003-2026 by Paolo Lucente
 */
 
 /*
@@ -29,6 +29,7 @@
 
 /* includes */
 #include <netinet/ip.h>
+#include <cdada.h>
 #include "ndpi_private.h"
 #include "ndpi_util.h"
 
@@ -51,6 +52,17 @@ typedef struct ndpi_id_struct ndpi_id_struct_t;
 #endif
 
 /* flow tracking */
+/* key identifying a flow in the flows maps: explicitly serialized (no padding)
+   since libcdada compares keys bytewise */
+typedef struct pm_ndpi_flow_key {
+  u_int16_t vlan_id;
+  u_int32_t lower_ip;
+  u_int32_t upper_ip;
+  u_int16_t lower_port;
+  u_int16_t upper_port;
+  u_int8_t protocol;
+} __attribute__ ((packed)) pm_ndpi_flow_key_t;
+
 typedef struct pm_ndpi_flow_info {
   u_int32_t lower_ip;
   u_int32_t upper_ip;
@@ -119,8 +131,8 @@ typedef struct pm_ndpi_workflow {
   struct pm_ndpi_workflow_prefs prefs;
   struct pm_ndpi_stats stats;
 
-  /* allocated by prefs */
-  void **ndpi_flows_root;
+  /* allocated by prefs: num_roots maps, pm_ndpi_flow_key_t -> struct pm_ndpi_flow_info * */
+  cdada_map_t **ndpi_flows_root;
   struct ndpi_detection_module_struct *ndpi_struct;
 } pm_ndpi_workflow_t;
 
@@ -133,9 +145,6 @@ extern void pm_ndpi_free_flow_info_half(struct pm_ndpi_flow_info *);
 
 /* Process a packet and update the workflow  */
 extern struct ndpi_proto pm_ndpi_workflow_process_packet(struct pm_ndpi_workflow *, struct packet_ptrs *);
-
-/* compare two nodes in workflow */
-extern int pm_ndpi_workflow_node_cmp(const void *, const void *);
 
 extern struct pm_ndpi_flow_info *pm_ndpi_get_flow_info(struct pm_ndpi_workflow *, struct packet_ptrs *, u_int16_t, const struct ndpi_iphdr *,
 						const struct ndpi_ipv6hdr *, u_int16_t, u_int16_t, u_int16_t, struct ndpi_tcphdr **,
@@ -151,6 +160,6 @@ extern struct ndpi_proto pm_ndpi_packet_processing(struct pm_ndpi_workflow *, st
 extern u_int16_t pm_ndpi_node_guess_undetected_protocol(struct pm_ndpi_workflow *, struct pm_ndpi_flow_info *, int);
 extern void pm_ndpi_idle_flows_cleanup(struct pm_ndpi_workflow *);
 
-extern int pm_ndpi_node_idle_scan_walker(const void *, const pm_VISIT, const int, void *);
+extern void pm_ndpi_node_idle_scan_walker(const cdada_map_t *, const void *, void *, void *);
 
 #endif //NDPI_H
