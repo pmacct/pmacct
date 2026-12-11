@@ -1227,7 +1227,7 @@ int bgp_nlri_parse(struct bgp_msg_data *bmd, void *attr, struct bgp_attr_extra *
     if ((info->afi == AFI_IP || info->afi == AFI_IP6) &&
         (info->safi == SAFI_UNICAST || info->safi == SAFI_MULTICAST ||
          info->safi == SAFI_MPLS_LABEL || info->safi == SAFI_MPLS_VPN)) {
-      if (peer->cap_add_paths.cap[info->afi][info->safi]) {
+      if (bgp_peer_add_paths_on_wire(bmd, info->afi, info->safi)) {
         /* need 4 bytes for the path identifier plus at least 1 more for
            the mandatory prefix-length byte read right below */
         if (end < 5) goto exit_fail_lane;

@@ -32,6 +32,7 @@
 
 /* prototypes */
 extern int bgp_afi2family(int);
+extern int bgp_peer_add_paths_on_wire(struct bgp_msg_data *, afi_t, safi_t);
 extern u_int16_t bgp_rd_type_get(u_int16_t);
 extern u_int16_t bgp_rd_origin_get(u_int16_t);
 extern void bgp_rd_origin_set(rd_t *, u_int16_t);
