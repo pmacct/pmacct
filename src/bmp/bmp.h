@@ -80,6 +80,12 @@ static const char __attribute__((unused)) *bmp_peer_types[] = {
 #define BMP_PEER_FLAGS_LR_F	0x80 /* draft-ietf-grow-bmp-local-rib */
 #define BMP_PEER_FLAGS_ARO_O	0x10 /* rfc8671 */
 
+/* After bmp_sync_loc_rem_peers() the cap_add_paths value of a BMP-learnt peer
+   no longer holds the Send/Receive field of one OPEN but the negotiated
+   direction(s) in which ADD-PATH is in use */
+#define BMP_ADD_PATH_IN		0x01 /* remote -> monitored router: Adj-RIB-In, Loc-RIB */
+#define BMP_ADD_PATH_OUT	0x02 /* monitored router -> remote: Adj-RIB-Out */
+
 struct bmp_chars {
   /* key */
   u_int8_t peer_type;

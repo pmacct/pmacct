@@ -45,6 +45,7 @@ int bgp_afi2family (int afi)
 /* Whether NLRI of this message carry a Path Identifier (RFC 7911) */
 int bgp_peer_add_paths_on_wire(struct bgp_msg_data *bmd, afi_t afi, safi_t safi)
 {
+  struct bgp_misc_structs *bms;
   struct bgp_peer *peer;
   u_int8_t cap;
 
@@ -54,10 +55,10 @@ int bgp_peer_add_paths_on_wire(struct bgp_msg_data *bmd, afi_t afi, safi_t safi)
   cap = peer->cap_add_paths.cap[afi][safi];
   if (!cap) return FALSE;
 
-  /* BMP: ADD-PATH may be negotiated in one direction only */
-  if (peer->type == FUNC_TYPE_BMP) {
-    if (bmd->is_out) return (cap & BMP_ADD_PATH_OUT) ? TRUE : FALSE;
-    else return (cap & BMP_ADD_PATH_IN) ? TRUE : FALSE;
+  /* Daemons where ADD-PATH is direction-dependent (ie. BMP) provide a hook */
+  bms = bgp_select_misc_db(peer->type);
+  if (bms && bms->bgp_extra_data_add_paths_on_wire) {
+    return (*bms->bgp_extra_data_add_paths_on_wire)(&bmd->extra, cap);
   }
 
   return TRUE;

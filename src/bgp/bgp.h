@@ -183,12 +183,6 @@ struct bgp_peer_buf {
 #define BGP_ADD_PATH_RECEIVE	0x01
 #define BGP_ADD_PATH_SEND	0x02
 
-/* BMP only: after bmp_sync_loc_rem_peers() the cap_add_paths value of
-   a BMP-learnt peer no longer holds the Send/Receive field of one OPEN
-   but the negotiated direction(s) in which ADD-PATH is in use */
-#define BMP_ADD_PATH_IN		0x01 /* remote -> monitored router: Adj-RIB-In, Loc-RIB */
-#define BMP_ADD_PATH_OUT	0x02 /* monitored router -> remote: Adj-RIB-Out */
-
 struct cap_per_af {
   u_int8_t cap[AFI_MAX][SAFI_MAX];
   afi_t afi_max;
@@ -245,7 +239,6 @@ struct bgp_msg_data {
   struct bgp_msg_extra_data extra;
   int is_blackhole;
   int nlri_count;
-  u_int8_t is_out; /* BMP: message is from an Adj-RIB-Out (RFC 8671) */
 };
 
 typedef struct packet_ptrs bgp_tag_t;
@@ -312,6 +305,7 @@ struct bgp_misc_structs {
   int (*bgp_extra_data_process)(struct bgp_msg_extra_data *, struct bgp_info *, int, int);
   int (*bgp_extra_data_cmp)(struct bgp_msg_extra_data *, struct bgp_msg_extra_data *);
   void (*bgp_extra_data_free)(struct bgp_msg_extra_data *);
+  int (*bgp_extra_data_add_paths_on_wire)(struct bgp_msg_extra_data *, u_int8_t);
 
   int table_peer_buckets;
   int table_per_peer_buckets;

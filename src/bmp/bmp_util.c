@@ -189,6 +189,7 @@ void bmp_link_misc_structs(struct bgp_misc_structs *bms)
   bms->bgp_extra_data_process = bgp_extra_data_process_bmp;
   bms->bgp_extra_data_cmp = bgp_extra_data_cmp_bmp;
   bms->bgp_extra_data_free = bgp_extra_data_free_bmp;
+  bms->bgp_extra_data_add_paths_on_wire = bgp_extra_data_add_paths_on_wire_bmp;
 
   bms->table_peer_buckets = config.bmp_table_peer_buckets;
   bms->table_per_peer_buckets = config.bmp_table_per_peer_buckets;
@@ -559,6 +560,18 @@ void bmp_peer_close(struct bmp_peer *bmpp, int type)
 void bgp_msg_data_set_data_bmp(struct bmp_chars *bmed_bmp, struct bmp_data *bdata)
 {
   memcpy(bmed_bmp, &bdata->chars, sizeof(struct bmp_chars));
+}
+
+/* BMP: ADD-PATH may be negotiated in one direction only */
+int bgp_extra_data_add_paths_on_wire_bmp(struct bgp_msg_extra_data *bmed, u_int8_t cap)
+{
+  const struct bmp_chars *bmed_bmp;
+
+  if (!bmed || bmed->id != BGP_MSG_EXTRA_DATA_BMP || !bmed->data) return FALSE;
+
+  bmed_bmp = (const struct bmp_chars *) bmed->data;
+
+  return (cap & (bmed_bmp->is_out ? BMP_ADD_PATH_OUT : BMP_ADD_PATH_IN)) ? TRUE : FALSE;
 }
 
 /// RETURNS for a and b

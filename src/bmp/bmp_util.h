@@ -53,6 +53,7 @@ extern void bgp_msg_data_set_data_bmp(struct bmp_chars *, struct bmp_data *);
 extern int bgp_extra_data_cmp_bmp(struct bgp_msg_extra_data *, struct bgp_msg_extra_data *);
 extern int bgp_extra_data_process_bmp(struct bgp_msg_extra_data *, struct bgp_info *, int, int);
 extern void bgp_extra_data_free_bmp(struct bgp_msg_extra_data *);
+extern int bgp_extra_data_add_paths_on_wire_bmp(struct bgp_msg_extra_data *, u_int8_t);
 extern void bgp_extra_data_print_bmp(struct bgp_msg_extra_data *, int, void *);
 
 extern void encode_tstamp_arrival(char *, int, struct timeval *, int);

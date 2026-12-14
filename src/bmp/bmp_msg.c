@@ -767,7 +767,6 @@ void bmp_process_msg_route_monitor(char **bmp_packet, u_int32_t *len, struct bmp
   memset(&bmed_bmp, 0, sizeof(bmed_bmp));
 
   bmd.peer = bmpp_bgp_peer;
-  bmd.is_out = bdata.chars.is_out;
   bmd.extra.id = BGP_MSG_EXTRA_DATA_BMP;
   bmd.extra.len = sizeof(bmed_bmp);
   bmd.extra.data = &bmed_bmp;
