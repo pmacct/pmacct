@@ -712,6 +712,12 @@ void rpki_rtr_recv_error_report(struct rpki_rtr_handle *cache)
       ermbuf[rem_len] = '\0';
 
       encpdu_len = (u_int32_t *) ermbuf;
+      if (rem_len < 8 || *encpdu_len > rem_len - 8) {
+	Log(LOG_WARNING, "WARN ( %s/core/RPKI ): rpki_rtr_recv_error_report(): malformed Error Report PDU\n", config.name);
+	rpki_rtr_close(cache);
+	goto exit_lane;
+      }
+
       errmsg_ptr = (char *) (ermbuf + (*encpdu_len) + 4 + 4);
 
       Log(LOG_WARNING, "WARN ( %s/core/RPKI ): rpki_rtr_recv_error_report(): %s\n", config.name, errmsg_ptr);
