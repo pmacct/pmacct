@@ -701,7 +701,19 @@ void rpki_rtr_recv_error_report(struct rpki_rtr_handle *cache)
     if (erm.tot_len > msglen) {
       u_int32_t rem_len = (erm.tot_len - msglen);
 
+      if (rem_len > RPKI_RTR_PDU_ERROR_REPORT_MAX_LEN) {
+        Log(LOG_WARNING, "WARN ( %s/core/RPKI ): rpki_rtr_recv_error_report(): Error Report PDU too large (%u)\n", config.name, erm.tot_len);
+        rpki_rtr_close(cache);
+        return;
+      }
+
       ermbuf = malloc(rem_len + 1);
+      if (!ermbuf) {
+        Log(LOG_WARNING, "WARN ( %s/core/RPKI ): rpki_rtr_recv_error_report(): malloc() failed\n", config.name);
+        rpki_rtr_close(cache);
+        return;
+      }
+
       msglen = recv(cache->fd, ermbuf, rem_len, MSG_WAITALL);
       if (msglen != rem_len) {
 	Log(LOG_WARNING, "WARN ( %s/core/RPKI ): rpki_rtr_recv_error_report(): recv() failed (2)\n", config.name);
