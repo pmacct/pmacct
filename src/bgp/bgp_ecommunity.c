@@ -1,6 +1,6 @@
 /*
     pmacct (Promiscuous mode IP Accounting package)
-    pmacct is Copyright (C) 2003-2025 by Paolo Lucente
+    pmacct is Copyright (C) 2003-2026 by Paolo Lucente
 */
 
 /*
@@ -327,35 +327,39 @@ ecommunity_extract_ip(u_int8_t *pnt, struct ecommunity_ip *eip)
 
 static inline u_int8_t *
 ecommunity_format_value(u_int8_t *pnt, int encode, char *str_buf,
-                        int *str_pnt, const char *prefix, int dump_unknown)
+                        int *str_pnt, int str_size, const char *prefix, int dump_unknown)
 {
   struct ecommunity_as eas;
   struct ecommunity_ip eip;
   int len = 0;
+  size_t room = (str_size > *str_pnt) ? (size_t)(str_size - *str_pnt) : 0;
 
   if (encode == ECOMMUNITY_ENCODE_AS4)
   {
     pnt = ecommunity_extract_as4(pnt, &eas);
-    len = sprintf(str_buf + *str_pnt, "%s%u:%u", prefix, eas.as, eas.val);
+    len = snprintf(str_buf + *str_pnt, room, "%s%u:%u", prefix, eas.as, eas.val);
   }
   else if (encode == ECOMMUNITY_ENCODE_AS)
   {
     pnt = ecommunity_extract_as(pnt, &eas);
-    len = sprintf(str_buf + *str_pnt, "%s%u:%u", prefix, eas.as, eas.val);
+    len = snprintf(str_buf + *str_pnt, room, "%s%u:%u", prefix, eas.as, eas.val);
   }
   else if (encode == ECOMMUNITY_ENCODE_IP)
   {
     pnt = ecommunity_extract_ip(pnt, &eip);
-    len = sprintf(str_buf + *str_pnt, "%s%s:%u", prefix,
-                  inet_ntoa(eip.ip), eip.val);
+    len = snprintf(str_buf + *str_pnt, room, "%s%s:%u", prefix,
+                   inet_ntoa(eip.ip), eip.val);
   }
   else if (dump_unknown)
   {
     /* Unknown/opaque encoding: dump the 6-byte value as hex. */
-    len = sprintf(str_buf + *str_pnt,
-                  "0x%02x%02x%02x%02x%02x%02x",
-                  pnt[0], pnt[1], pnt[2], pnt[3], pnt[4], pnt[5]);
+    len = snprintf(str_buf + *str_pnt, room,
+                   "0x%02x%02x%02x%02x%02x%02x",
+                   pnt[0], pnt[1], pnt[2], pnt[3], pnt[4], pnt[5]);
   }
+
+  if (len < 0) len = 0;
+  if ((size_t)len >= room) len = room ? (int)room - 1 : 0;
 
   *str_pnt += len;
   return pnt;
@@ -369,7 +373,8 @@ ecommunity_ecom2str (struct bgp_peer *peer, struct ecommunity *ecom, int format)
   u_int8_t *pnt;
   int encode = 0;
   int type = 0;
-#define ECOMMUNITY_STR_DEFAULT_LEN  27
+/* Worst case per entry: ' ' + "255:255:255.255.255.255:65535" (29) + NUL = 31 */
+#define ECOMMUNITY_STR_DEFAULT_LEN  32
   int str_size;
   int str_pnt;
   char *str_buf;
@@ -410,8 +415,16 @@ ecommunity_ecom2str (struct bgp_peer *peer, struct ecommunity *ecom, int format)
     /* Make it sure size is enough.  */
     while (str_pnt + ECOMMUNITY_STR_DEFAULT_LEN >= str_size)
     {
+      char *tmp;
+
       str_size *= 2;
-      str_buf = realloc(str_buf, str_size);
+      tmp = realloc(str_buf, str_size);
+      if (!tmp) {
+        Log(LOG_ERR, "ERROR ( %s/%s ): realloc() failed (ecommunity_ecom2str). Exiting ..\n", config.name, bms->log_str);
+        free(str_buf);
+        exit_gracefully(1);
+      }
+      str_buf = tmp;
     }
 
     /* Space between each value.  */
@@ -437,7 +450,7 @@ ecommunity_ecom2str (struct bgp_peer *peer, struct ecommunity *ecom, int format)
       len = sprintf(str_buf + str_pnt, "%u:%u:", encode, type);
       str_pnt += len;
 
-      pnt = ecommunity_format_value(pnt, encode_base, str_buf, &str_pnt, "", TRUE);
+      pnt = ecommunity_format_value(pnt, encode_base, str_buf, &str_pnt, str_size, "", TRUE);
 
       first = 0;
       continue;
@@ -477,7 +490,7 @@ ecommunity_ecom2str (struct bgp_peer *peer, struct ecommunity *ecom, int format)
     }
 
     /* Put string into buffer.  */
-    pnt = ecommunity_format_value(pnt, encode_base, str_buf, &str_pnt, prefix, FALSE);
+    pnt = ecommunity_format_value(pnt, encode_base, str_buf, &str_pnt, str_size, prefix, FALSE);
     first = 0;
   }
 
