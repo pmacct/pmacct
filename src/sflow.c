@@ -25,6 +25,7 @@
 */
 
 /* includes */
+#include <stddef.h>
 #include "pmacct.h"
 #include "sflow.h"
 #include "bgp/bgp.h"
@@ -88,11 +89,14 @@ void decodeLinkLayer(SFSample *sample)
 
   if (sample->eth_type == ETHERTYPE_8021Q || sample->eth_type == ETHERTYPE_8021AD) {
     /* VLAN  - next two bytes */
-    u_int32_t vlanData = (ptr[0] << 8) + ptr[1];
-    u_int32_t vlan = vlanData & 0x0fff;
-    u_int32_t priority = vlanData >> 13;
+    u_int32_t vlanData, vlan, priority;
 
-    if (caplen < 2) return;
+    /* VLAN TCI (2 bytes) + inner EtherType (2 bytes) */
+    if (caplen < 4) return;
+
+    vlanData = (ptr[0] << 8) + ptr[1];
+    vlan = vlanData & 0x0fff;
+    priority = vlanData >> 13;
 
     ptr += 2;
     /*  _____________________________________ */
@@ -104,7 +108,7 @@ void decodeLinkLayer(SFSample *sample)
     sample->eth_type = (ptr[0] << 8) + ptr[1];
 
     ptr += 2;
-    caplen -= 2;
+    caplen -= 4;
 
     /* QinQ / 802.1AD */
     if (sample->eth_type == ETHERTYPE_8021Q) {
@@ -194,7 +198,11 @@ void decodeIPLayer4(SFSample *sample, u_char *ptr, u_int32_t ipProtocol)
 {
   sample->ip_payload = ptr;
   u_char *end = sample->header + sample->headerLen;
-  if(ptr > (end - 8)) return; // not enough header bytes left
+  size_t avail;
+
+  if (ptr < sample->header || ptr > end) return;
+  avail = (size_t)(end - ptr);
+  if (avail < 8) return; // not enough header bytes left
   switch(ipProtocol) {
   case 1: /* ICMP */
     {
@@ -207,10 +215,17 @@ void decodeIPLayer4(SFSample *sample, u_char *ptr, u_int32_t ipProtocol)
   case 6: /* TCP */
     {
       struct SF_tcphdr tcp;
-      memcpy(&tcp, ptr, sizeof(tcp));
+      size_t tcp_len = (avail < sizeof(tcp)) ? avail : sizeof(tcp);
+
+      /* never read past the sampled header: ports are in the first 8 bytes,
+         flags need at least offsetof(th_flags) + 1 bytes */
+      memset(&tcp, 0, sizeof(tcp));
+      memcpy(&tcp, ptr, tcp_len);
       sample->dcd_sport = ntohs(tcp.th_sport);
       sample->dcd_dport = ntohs(tcp.th_dport);
-      sample->dcd_tcpFlags = tcp.th_flags;
+      if (tcp_len > offsetof(struct SF_tcphdr, th_flags)) {
+        sample->dcd_tcpFlags = tcp.th_flags;
+      }
       if(sample->dcd_dport == 80) {
 	int headerBytes = (tcp.th_off_and_unused >> 4) * 4;
 	ptr += headerBytes;
@@ -538,7 +553,25 @@ int skipBytesAndCheck(SFSample *sample, int skip)
 u_int32_t getString(SFSample *sample, char *buf, u_int32_t bufLen)
 {
   u_int32_t len, read_len;
+  size_t remaining;
+  uint64_t padded;
+
   len = getData32(sample);
+
+  if (bufLen == 0) return 0;
+
+  remaining = ((u_char *)sample->datap > sample->endp) ? 0 :
+              (size_t)(sample->endp - (u_char *)sample->datap);
+  padded = ((uint64_t)len + 3) & ~(uint64_t)3;
+
+  if (padded > remaining) {
+    /* announced length exceeds the datagram: empty string, poison cursor so
+       callers stop instead of continuing from a bogus offset */
+    buf[0] = '\0';
+    sample->datap = (u_int32_t *)sample->endp;
+    return 0;
+  }
+
   // truncate if too long
   read_len = (len >= bufLen) ? (bufLen - 1) : len;
   memcpy(buf, sample->datap, read_len);
