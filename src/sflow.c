@@ -586,6 +586,11 @@ u_int32_t getAddress(SFSample *sample, SFLAddress *address)
   if(address->type == SFLADDRESSTYPE_IP_V4)
     address->address.ip_v4.s_addr = getData32_nobswap(sample);
   else {
+    if ((u_char *)sample->datap > sample->endp ||
+        (size_t)(sample->endp - (u_char *)sample->datap) < 16) {
+      memset(address->address.ip_v6.s6_addr, 0, 16);
+      return address->type;
+    }
     memcpy(address->address.ip_v6.s6_addr, sample->datap, 16);
     skipBytes(sample, 16);
   }
@@ -1108,6 +1113,10 @@ void readFlowSample_header(SFSample *sample)
 void readFlowSample_ethernet(SFSample *sample)
 {
   sample->eth_len = getData32(sample);
+  if ((u_char *)sample->datap > sample->endp ||
+      (size_t)(sample->endp - (u_char *)sample->datap) < 20) { /* 2 x (6+2 pad) + type */
+    return;
+  }
   memcpy(sample->eth_src, sample->datap, 6);
   skipBytes(sample, 6);
   memcpy(sample->eth_dst, sample->datap, 6);
