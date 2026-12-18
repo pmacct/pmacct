@@ -730,6 +730,9 @@ int bgp_parse_update_msg(struct bgp_msg_data *bmd, char *pkt)
         ecommunity_unintern(peer, attr.ecommunity);
       if (attr.lcommunity)
         lcommunity_unintern(peer, attr.lcommunity);
+      free(attr.tunnel_encap);
+      free(attr.pmsi_tunnel_id);
+      free(attr.pmsi_tunnel_id_raw);
       return ret;
     }
     pkt += attribute_len;
@@ -801,6 +804,20 @@ int bgp_parse_update_msg(struct bgp_msg_data *bmd, char *pkt)
     parsed = TRUE;
   }
 
+  if (mp_update.length
+          && mp_update.afi == AFI_L2VPN
+          && mp_update.safi == SAFI_EVPN) {
+    ret = bgp_evpn_nlri_parse(bmd, &attr, &attr_extra, &mp_update, BGP_NLRI_UPDATE);
+    parsed = TRUE;
+  }
+
+  if (mp_withdraw.length
+          && mp_withdraw.afi == AFI_L2VPN
+          && mp_withdraw.safi == SAFI_EVPN) {
+    ret = bgp_evpn_nlri_parse(bmd, NULL, &attr_extra, &mp_withdraw, BGP_NLRI_WITHDRAW);
+    parsed = TRUE;
+  }
+
   /* Checking receipt of End-of-RIB */
   if (!update_len && !withdraw_len) {
     int eor = FALSE;
@@ -846,6 +863,11 @@ int bgp_parse_update_msg(struct bgp_msg_data *bmd, char *pkt)
 	mp_update.length ? mp_update.afi : mp_withdraw.afi,
 	mp_update.length ? mp_update.safi : mp_withdraw.safi);
   }
+
+  free(attr_extra.evpn);
+  free(attr.tunnel_encap);
+  free(attr.pmsi_tunnel_id);
+  free(attr.pmsi_tunnel_id_raw);
 
   /* Everything is done.  We unintern temporary structures which
 	 interned in bgp_attr_parse(). */
@@ -954,8 +976,14 @@ int bgp_attr_parse(struct bgp_peer *peer, struct bgp_attr *attr, struct bgp_attr
     case BGP_ATTR_OTC:
       ret = bgp_attr_parse_otc(peer, attr_len, attr_extra, ptr, flag);
       break;
+    case BGP_ATTR_PMSI_TUNNEL:
+      ret = bgp_attr_parse_pmsi_tunnel(peer, attr_len, attr, ptr, flag);
+      break;
     case BGP_ATTR_BGP_LS:
       ret = bgp_attr_parse_ls(peer, attr_len, attr_extra, (u_char *)ptr, flag);
+      break;
+    case BGP_ATTR_TUNNEL_ENCAPSULATION:
+      ret = bgp_attr_parse_tunnel_encap(peer, attr_len, attr, ptr, flag);
       break;
     default:
       ret = 0;
@@ -1223,6 +1251,8 @@ int bgp_nlri_parse(struct bgp_msg_data *bmd, void *attr, struct bgp_attr_extra *
   end = info->length;
 
   for (idx = 0; pnt < lim; pnt += psize, end -= psize, idx++) {
+    /* NLRI-scoped extras: clear before parsing each NLRI element. */
+    attr_extra->path_id = 0;
     /* handle path identifier */
     if ((info->afi == AFI_IP || info->afi == AFI_IP6) &&
         (info->safi == SAFI_UNICAST || info->safi == SAFI_MULTICAST ||
@@ -1408,7 +1438,9 @@ exit_fail_lane:
     bgp_peer_print(peer, bgp_peer_str, INET6_ADDRSTRLEN);
     Log(LOG_DEBUG, "DEBUG ( %s/%s ): [%s] bgp_nlri_parse() dropped NLRI/message: afi=%u safi=%u type=%d nlri_idx=%d prefixlen=%u psize=%d end=%d remaining=%ld add_path=%u path_id=%u\n",
         config.name, bms->log_str, bgp_peer_str, info->afi, info->safi, type, idx, p.prefixlen, psize, end,
-        (long)(lim - pnt), peer->cap_add_paths.cap[info->afi][info->safi], attr_extra ? attr_extra->path_id : 0);
+        (long)(lim - pnt),
+        (info->afi < AFI_MAX && info->safi < SAFI_MAX) ? peer->cap_add_paths.cap[info->afi][info->safi] : 0,
+        attr_extra ? attr_extra->path_id : 0);
   }
   bmd->nlri_count = ERR;
   return ERR;

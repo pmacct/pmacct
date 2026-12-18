@@ -80,6 +80,7 @@ struct bgp_attr_extra
   u_int64_t aigp;
   u_int32_t psid_li;
   u_int32_t otc;
+  struct bgp_evpn_data *evpn;
   struct bgp_attr_ls ls;
 };
 
