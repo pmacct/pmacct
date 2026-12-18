@@ -2347,8 +2347,10 @@ send_netflow_v9(struct FLOW **flows, int num_flows, int nfsock, void *dtls,
 			/* Wrap up */
 			if (r <= 0) {
 				/* yank off data header, if we had to go back */
-				if (last_valid)
+				if (last_valid) {
 				  offset = last_valid;
+				  dh = NULL; /* Next flow needs a new header */
+				}
 				if (r < 0) break;
 			}
 			else {
