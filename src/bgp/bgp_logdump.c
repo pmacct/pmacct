@@ -245,6 +245,8 @@ int bgp_peer_log_msg(struct bgp_node *route, struct bgp_info *ri, afi_t afi, saf
         }
       }
 
+      if (safi == SAFI_EVPN) bgp_evpn_log_attrs_json(obj, attr);
+
       if (!config.tmp_bgp_daemon_origin_type_int) {
         json_object_set_new_nocheck(obj, "origin", json_string(bgp_origin_print(attr->origin)));
       }
@@ -298,6 +300,8 @@ int bgp_peer_log_msg(struct bgp_node *route, struct bgp_info *ri, afi_t afi, saf
       bgp_label2str(label_str, ri->attr_extra->label);
       json_object_set_new_nocheck(obj, "mpls_label", json_string(label_str));
     }
+
+    if (safi == SAFI_EVPN) bgp_evpn_log_route_json(obj, ri);
 
     if (bms->bgp_peer_log_msg_extras) bms->bgp_peer_log_msg_extras(peer, etype, log_type, output, obj);
 
