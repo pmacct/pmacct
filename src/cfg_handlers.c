@@ -3232,8 +3232,8 @@ int cfg_key_print_output(char *filename, char *name, char *value_ptr)
 #ifdef WITH_JANSSON
     value = PRINT_OUTPUT_JSON;
 #else
-    value = PRINT_OUTPUT_JSON;
-    Log(LOG_WARNING, "WARN: [%s] print_output set to json but will produce no output (missing --enable-jansson).\n", filename);
+    Log(LOG_ERR, "ERROR: [%s] print_output set to json requires --enable-jansson. Exiting.\n", filename);
+    exit(1);
 #endif
   }
   else if (!strcmp(value_ptr, "event_formatted")) {
