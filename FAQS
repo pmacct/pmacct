@@ -329,16 +329,18 @@ A: It means you can't receive packets on an IPv4 address and transparently repli
    IP address (nfacctd_ip), if IPv4 is used.
 
 
-Q20: I'm using IPv6 support in pmacct. Even though the daemon binds to the "::"
-     address, i don't receive NetFlow/IPFIX/sFlow/BGP data sent via IPv4, why?
+Q20: Why is a listener bound to "::" not receiving IPv4 traffic?
 
-A: Binding to a "::" address (ie. no [sn]facctd_ip specified should allow to receive
-   both IPv4 and IPv6 senders. IPv4 ones should be reportd in 'netstat' as IPv4-mapped
-   IPv6 addresses. Linux has a kernel switch to enable/disable the functionality and
-   its status can be checked via the /proc/sys/net/ipv6/bindv6only . Historically the
-   default has been '0'. It appears over time some distributions have changed the
-   default to be '1'. If you experience this issue on Linux, please check your kernel
-   setting.
+A: This is about the transport address of the exporter or peer, not the
+   address family of the flow records or routes it carries.
+
+   A listener bound to "::" can accept IPv4 senders as IPv4-mapped IPv6
+   addresses if the socket permits it. Check the relevant *_ipv6_only
+   option: nfacctd_ipv6_only, sfacctd_ipv6_only, bgp_daemon_ipv6_only or
+   bmp_daemon_ipv6_only. Setting it to true requests an IPv6-only socket.
+   The default (false) leaves the operating system's socket default in
+   effect. On Linux, check /proc/sys/net/ipv6/bindv6only: 0 allows mapped
+   IPv4 senders by default and 1 does not.
 
 
 Q21: How can i count how much telemetry data (ie. NetFlow, sFlow, IPFIX, Streaming
