@@ -299,6 +299,7 @@ void bgp_attr_extra_free(struct bgp_peer *peer, struct bgp_attr_extra **attr_ext
   if (!bms) return;
 
   if (attr_extra && (*attr_extra)) {
+    free((*attr_extra)->evpn);
     free(*attr_extra);
     *attr_extra = NULL;
   }
@@ -375,6 +376,25 @@ struct bgp_attr_extra *bgp_attr_extra_process(struct bgp_peer *peer, struct bgp_
 
     if (rie) {
       rie->otc = attr_extra->otc;
+    }
+  }
+
+  /* EVPN metadata */
+  if (safi == SAFI_EVPN && attr_extra->evpn && attr_extra->evpn->route_type) {
+    if (!rie) {
+      rie = bgp_attr_extra_get(ri);
+    }
+
+    if (rie) {
+      if (!rie->evpn) {
+        rie->evpn = malloc(sizeof(*rie->evpn));
+        if (!rie->evpn) {
+          Log(LOG_ERR, "ERROR ( %s/core/BGP ): malloc() failed (EVPN metadata). Exiting ..\n",
+              config.name);
+          exit_gracefully(1);
+        }
+      }
+      memcpy(rie->evpn, attr_extra->evpn, sizeof(*rie->evpn));
     }
   }
 
@@ -474,6 +494,10 @@ unsigned int attrhash_key_make(void *p)
   key += attr->med;
   key += attr->local_pref;
   key += attr->bitmap;
+  key += attr->pmsi_flags;
+  key += attr->pmsi_tunnel_type;
+  key += attr->pmsi_tunnel_id_len;
+  key += attr->pmsi_label[0] + attr->pmsi_label[1] + attr->pmsi_label[2];
 
   if (attr->aspath)
     key += aspath_key_make(attr->aspath);
@@ -483,6 +507,22 @@ unsigned int attrhash_key_make(void *p)
     key += ecommunity_hash_make(attr->ecommunity);
   if (attr->lcommunity)
     key += lcommunity_hash_make(attr->lcommunity);
+
+  if (attr->tunnel_encap) {
+    const unsigned char *s = (const unsigned char *)attr->tunnel_encap;
+    while (*s)
+      key += *s++;
+  }
+  if (attr->pmsi_tunnel_id) {
+    const unsigned char *s = (const unsigned char *)attr->pmsi_tunnel_id;
+    while (*s)
+      key += *s++;
+  }
+  if (attr->pmsi_tunnel_id_raw) {
+    const unsigned char *s = (const unsigned char *)attr->pmsi_tunnel_id_raw;
+    while (*s)
+      key += *s++;
+  }
 
   /* XXX: add mp_nexthop to key */
 
@@ -504,8 +544,21 @@ int attrhash_cmp(const void *p1, const void *p2)
       && attr1->lcommunity == attr2->lcommunity
       && attr1->med == attr2->med
       && attr1->local_pref == attr2->local_pref
-      && !host_addr_cmp2((struct host_addr *)&attr1->mp_nexthop, (struct host_addr *)&attr2->mp_nexthop))
-    return TRUE;
+      && attr1->pmsi_flags == attr2->pmsi_flags
+      && attr1->pmsi_tunnel_type == attr2->pmsi_tunnel_type
+      && attr1->pmsi_tunnel_id_len == attr2->pmsi_tunnel_id_len
+      && !memcmp(attr1->pmsi_label, attr2->pmsi_label, sizeof(attr1->pmsi_label))
+      && !host_addr_cmp2((struct host_addr *)&attr1->mp_nexthop, (struct host_addr *)&attr2->mp_nexthop)) {
+    const char *t1 = attr1->tunnel_encap ? attr1->tunnel_encap : "";
+    const char *t2 = attr2->tunnel_encap ? attr2->tunnel_encap : "";
+    const char *p1 = attr1->pmsi_tunnel_id ? attr1->pmsi_tunnel_id : "";
+    const char *p2 = attr2->pmsi_tunnel_id ? attr2->pmsi_tunnel_id : "";
+    const char *pr1 = attr1->pmsi_tunnel_id_raw ? attr1->pmsi_tunnel_id_raw : "";
+    const char *pr2 = attr2->pmsi_tunnel_id_raw ? attr2->pmsi_tunnel_id_raw : "";
+
+    if (!strcmp(t1, t2) && !strcmp(p1, p2) && !strcmp(pr1, pr2))
+      return TRUE;
+  }
 
   return FALSE;
 }
@@ -554,6 +607,7 @@ struct bgp_attr *bgp_attr_intern(struct bgp_peer *peer, struct bgp_attr *attr)
   }
  
   find = (struct bgp_attr *) hash_get(peer, inter_domain_routing_db->attrhash, attr, bgp_attr_hash_alloc);
+
   find->refcnt++;
 
   return find;
@@ -589,6 +643,15 @@ void bgp_attr_unintern(struct bgp_peer *peer, struct bgp_attr *attr)
     ret = (struct bgp_attr *) hash_release(inter_domain_routing_db->attrhash, attr);
     // assert (ret != NULL);
     if (!ret) Log(LOG_INFO, "INFO ( %s/%s ): bgp_attr_unintern() hash lookup failed.\n", config.name, bms->log_str);
+    if (attr->tunnel_encap) {
+      free(attr->tunnel_encap);
+      attr->tunnel_encap = NULL;
+    }
+    if (attr->pmsi_tunnel_id_raw) {
+      free(attr->pmsi_tunnel_id_raw);
+      attr->pmsi_tunnel_id_raw = NULL;
+    }
+    free(attr->pmsi_tunnel_id);
     free(attr);
   }
 
@@ -617,6 +680,15 @@ void *bgp_attr_hash_alloc(void *p)
     memset(attr, 0, sizeof (struct bgp_attr));
     memcpy(attr, val, sizeof (struct bgp_attr));
     attr->refcnt = 0;
+    attr->tunnel_encap = val->tunnel_encap ? strdup(val->tunnel_encap) : NULL;
+    attr->pmsi_tunnel_id = val->pmsi_tunnel_id ? strdup(val->pmsi_tunnel_id) : NULL;
+    attr->pmsi_tunnel_id_raw = val->pmsi_tunnel_id_raw ? strdup(val->pmsi_tunnel_id_raw) : NULL;
+    if ((val->tunnel_encap && !attr->tunnel_encap) ||
+        (val->pmsi_tunnel_id && !attr->pmsi_tunnel_id) ||
+        (val->pmsi_tunnel_id_raw && !attr->pmsi_tunnel_id_raw)) {
+      Log(LOG_ERR, "ERROR ( %s/core/BGP ): strdup() failed (BGP attributes). Exiting ..\n", config.name);
+      exit_gracefully(1);
+    }
   }
 
   return attr;
