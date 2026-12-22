@@ -2047,6 +2047,30 @@ int cfg_key_sql_multi_values(char *filename, char *name, char *value_ptr)
   return changes;
 }
 
+#if !defined(WITH_JANSSON) || !defined(WITH_AVRO)
+static void cfg_require_output_support(char *filename, char *name, const char *encoding,
+                                       const char *flag, int broker)
+{
+  struct plugins_list_entry *list;
+
+  /* Do not fail on options that do not apply to a configured output plugin. */
+  for (list = plugins_list; list; list = list->next) {
+    const char *key = NULL;
+
+    if (name && strcmp(name, list->name)) continue;
+
+    if (!broker && list->type.id == PLUGIN_ID_PRINT) key = "print_output";
+    else if (broker && list->type.id == PLUGIN_ID_AMQP) key = "amqp_output";
+    else if (broker && list->type.id == PLUGIN_ID_KAFKA) key = "kafka_output";
+
+    if (key) {
+      Log(LOG_ERR, "ERROR: [%s] %s set to %s requires %s. Exiting.\n", filename, key, encoding, flag);
+      exit(1);
+    }
+  }
+}
+#endif
+
 int cfg_key_message_broker_output(char *filename, char *name, char *value_ptr)
 {
   struct plugins_list_entry *list = plugins_list;
@@ -2065,16 +2089,16 @@ int cfg_key_message_broker_output(char *filename, char *name, char *value_ptr)
 #ifdef WITH_AVRO
     value = PRINT_OUTPUT_AVRO_BIN;
 #else
+    cfg_require_output_support(filename, name, value_ptr, "--enable-avro", 1);
     value = PRINT_OUTPUT_AVRO_BIN;
-    Log(LOG_WARNING, "WARN: [%s] '[amqp|kafka]_output' set to avro but will produce no output (missing --enable-avro).\n", filename);
 #endif
   }
   else if (!strcmp(value_ptr, "avro_json")) {
 #ifdef WITH_AVRO
     value = PRINT_OUTPUT_AVRO_JSON;
 #else
+    cfg_require_output_support(filename, name, value_ptr, "--enable-avro", 1);
     value = PRINT_OUTPUT_AVRO_JSON;
-    Log(LOG_WARNING, "WARN: [%s] '[amqp|kafka]_output' set to avro but will produce no output (missing --enable-avro).\n", filename);
 #endif
   }
   else if (!strcmp(value_ptr, "custom")) {
@@ -3232,8 +3256,8 @@ int cfg_key_print_output(char *filename, char *name, char *value_ptr)
 #ifdef WITH_JANSSON
     value = PRINT_OUTPUT_JSON;
 #else
-    Log(LOG_ERR, "ERROR: [%s] print_output set to json requires --enable-jansson. Exiting.\n", filename);
-    exit(1);
+    cfg_require_output_support(filename, name, value_ptr, "--enable-jansson", 0);
+    value = PRINT_OUTPUT_JSON;
 #endif
   }
   else if (!strcmp(value_ptr, "event_formatted")) {
@@ -3248,16 +3272,16 @@ int cfg_key_print_output(char *filename, char *name, char *value_ptr)
 #ifdef WITH_AVRO
     value = PRINT_OUTPUT_AVRO_BIN;
 #else
+    cfg_require_output_support(filename, name, value_ptr, "--enable-avro", 0);
     value = PRINT_OUTPUT_AVRO_BIN;
-    Log(LOG_WARNING, "WARN: [%s] print_output set to avro but will produce no output (missing --enable-avro).\n", filename);
 #endif
   }
   else if (!strcmp(value_ptr, "avro_json")) {
 #ifdef WITH_AVRO
     value = PRINT_OUTPUT_AVRO_JSON;
 #else
+    cfg_require_output_support(filename, name, value_ptr, "--enable-avro", 0);
     value = PRINT_OUTPUT_AVRO_JSON;
-    Log(LOG_WARNING, "WARN: [%s] print_output set to avro but will produce no output (missing --enable-avro).\n", filename);
 #endif
   }
   else if (!strcmp(value_ptr, "custom")) {
