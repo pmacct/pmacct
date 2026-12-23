@@ -22,6 +22,11 @@
 #ifndef BGP_EVPN_H
 #define BGP_EVPN_H
 
+/* RFC 9012 BGP Tunnel Encapsulation attribute (optional transitive, type 23) */
+#define BGP_TUNNEL_ENCAP_SUB_EGRESS     6
+#define BGP_TUNNEL_ENCAP_SUB_ENCAP      1
+#define BGP_TUNNEL_BUF_SZ               4096
+
 struct bgp_evpn_data
 {
   u_int8_t route_type;
@@ -38,6 +43,42 @@ struct bgp_evpn_data
   char label[SHORTSHORTBUFLEN];
 };
 
+/*
+   The map key is compared as raw bytes and cdada only supports keys up to 256
+   bytes, hence the route-type specific key fields (a binary subset of the EVPN
+   NLRI, see bgp_evpn_rib_key_build()) are packed into a single zero-padded
+   buffer instead of one buffer per field.
+*/
+struct bgp_evpn_rib_key {
+  struct bgp_peer *peer;
+  u_int32_t path_id;
+  u_int8_t route_type;
+  u_char data[96];
+};
+
+typedef char bgp_evpn_rib_key_size_check[(sizeof(struct bgp_evpn_rib_key) <= 256) ? 1 : -1];
+
+struct bgp_evpn_rib_val {
+  struct bgp_attr *attr;
+  struct bgp_attr_extra *attr_extra;
+  struct bgp_msg_extra_data bmed;
+};
+
+struct bgp_evpn_rib_trav_print {
+  struct bgp_peer *peer;
+  bgp_tag_t *tag;
+  u_int64_t *num_entries;
+};
+
+struct bgp_evpn_rib_trav_del {
+  struct bgp_peer *peer;
+  cdada_list_t *list_del;
+};
+
+extern cdada_map_t *bgp_evpn_rib_map;
+extern void bgp_evpn_init(void);
+extern void bgp_evpn_info_print(struct bgp_peer *, u_int64_t *, bgp_tag_t *);
+extern void bgp_evpn_info_delete(struct bgp_peer *);
 extern int bgp_evpn_nlri_parse(struct bgp_msg_data *, struct bgp_attr *, struct bgp_attr_extra *, struct bgp_nlri *, int);
 extern int bgp_attr_parse_pmsi_tunnel(struct bgp_peer *, u_int16_t, struct bgp_attr *, char *, u_char);
 extern int bgp_attr_parse_tunnel_encap(struct bgp_peer *, u_int16_t, struct bgp_attr *, char *, u_char);
