@@ -989,6 +989,7 @@ void bgp_peer_info_delete(struct bgp_peer *peer)
   }
 
   bgp_ls_info_delete(peer);
+  bgp_evpn_info_delete(peer);
 }
 
 void bgp_table_info_delete(struct bgp_peer *peer, struct bgp_table *table, afi_t afi, safi_t safi)

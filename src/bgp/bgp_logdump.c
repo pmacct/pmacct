@@ -2197,6 +2197,13 @@ int bgp_table_dump_event_runner(struct pm_dump_runner *pdr)
 
       bgp_ls_info_print(peer, &dump_elems);
 
+      {
+        u_int64_t evpn_before = bds.entries;
+
+        bgp_evpn_info_print(peer, &bds.entries, &bgp_logdump_tag);
+        dump_elems += (bds.entries - evpn_before);
+      }
+
       for (afi = AFI_IP; afi < AFI_MAX; afi++) {
 	for (safi = SAFI_UNICAST; safi < SAFI_MAX; safi++) {
 	  table = inter_domain_routing_db->rib[afi][safi];

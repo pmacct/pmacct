@@ -247,6 +247,9 @@ void skinny_bgp_daemon_online(void)
   /* BGP-LS */
   bgp_ls_init();
 
+  /* EVPN RIB */
+  bgp_evpn_init();
+
   if (config.bgp_daemon_msglog_file || config.bgp_daemon_msglog_amqp_routing_key || config.bgp_daemon_msglog_kafka_topic) {
     if (config.bgp_daemon_msglog_file) bgp_misc_db->msglog_backend_methods++;
     if (config.bgp_daemon_msglog_amqp_routing_key) bgp_misc_db->msglog_backend_methods++;

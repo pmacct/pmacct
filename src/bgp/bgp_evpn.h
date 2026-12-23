@@ -38,6 +38,10 @@ struct bgp_evpn_data
   char label[SHORTSHORTBUFLEN];
 };
 
+extern cdada_map_t *bgp_evpn_rib_map;
+extern void bgp_evpn_init(void);
+extern void bgp_evpn_info_print(struct bgp_peer *, u_int64_t *, bgp_tag_t *);
+extern void bgp_evpn_info_delete(struct bgp_peer *);
 extern int bgp_evpn_nlri_parse(struct bgp_msg_data *, struct bgp_attr *, struct bgp_attr_extra *, struct bgp_nlri *, int);
 extern int bgp_attr_parse_pmsi_tunnel(struct bgp_peer *, u_int16_t, struct bgp_attr *, char *, u_char);
 extern int bgp_attr_parse_tunnel_encap(struct bgp_peer *, u_int16_t, struct bgp_attr *, char *, u_char);

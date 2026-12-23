@@ -387,6 +387,279 @@ bgp_attr_parse_tunnel_encap(struct bgp_peer *peer, u_int16_t len, struct bgp_att
   return SUCCESS;
 }
 
+/*
+   EVPN RIB: a per-peer map of the currently valid EVPN routes. Modeled after
+   the BGP-LS NLRI map: entries are inserted/replaced on UPDATE, erased on
+   WITHDRAW, flushed on peer teardown and dumped at each bgp_table_dump
+   interval via bgp_evpn_info_print().
+*/
+cdada_map_t *bgp_evpn_rib_map = NULL;
+
+struct bgp_evpn_rib_key {
+  struct bgp_peer *peer;
+  u_int32_t path_id;
+  u_int32_t eth_tag;
+  u_int8_t route_type;
+  char rd[SHORTSHORTBUFLEN];
+  char esi[32];
+  char mac[18];
+  char ip[INET6_ADDRSTRLEN];
+  char prefix[INET6_ADDRSTRLEN + 5];
+  char originator_ip[INET6_ADDRSTRLEN];
+};
+
+struct bgp_evpn_rib_val {
+  struct bgp_attr *attr;
+  struct bgp_attr_extra *attr_extra;
+  struct bgp_msg_extra_data bmed;
+};
+
+struct bgp_evpn_rib_trav_print {
+  struct bgp_peer *peer;
+  bgp_tag_t *tag;
+  u_int64_t *num_entries;
+};
+
+struct bgp_evpn_rib_trav_del {
+  struct bgp_peer *peer;
+  cdada_list_t *list_del;
+};
+
+void bgp_evpn_init(void)
+{
+  bgp_evpn_rib_map = cdada_map_create(struct bgp_evpn_rib_key);
+  if (!bgp_evpn_rib_map) {
+    Log(LOG_ERR, "ERROR ( %s/core/BGP ): Unable to allocate bgp_evpn_rib_map. Exiting ..\n", config.name);
+    exit_gracefully(1);
+  }
+}
+
+/*
+   Builds the RIB key for a decoded EVPN route. Only the fields that are part
+   of the route key for the given route type are used (RFC 7432 for types 1-4,
+   RFC 9136 for type 5), so that updates changing non-key attributes (ie. label,
+   GW IP address) replace the existing entry instead of creating a new one.
+   Returns ERR if the route type is not handled or the route was not decoded.
+*/
+static int bgp_evpn_rib_key_build(struct bgp_evpn_rib_key *key, struct bgp_peer *peer,
+                                  struct bgp_attr_extra *attr_extra)
+{
+  struct bgp_evpn_data *evpn = attr_extra->evpn;
+
+  /* zeroing first: the key is compared as raw bytes by the map */
+  memset(key, 0, sizeof(*key));
+  key->peer = peer;
+  key->path_id = attr_extra->path_id;
+  key->route_type = evpn->route_type;
+
+  if (!evpn->rd[0]) return ERR;
+  memcpy(key->rd, evpn->rd, sizeof(key->rd));
+
+  switch (evpn->route_type) {
+  case 1: /* Ethernet A-D: RD, ESI, Ethernet Tag */
+    if (!evpn->esi[0]) return ERR;
+    memcpy(key->esi, evpn->esi, sizeof(key->esi));
+    key->eth_tag = evpn->eth_tag;
+    break;
+  case 2: /* MAC/IP: RD, ESI, Ethernet Tag, MAC, IP */
+    if (!evpn->esi[0]) return ERR;
+    memcpy(key->esi, evpn->esi, sizeof(key->esi));
+    key->eth_tag = evpn->eth_tag;
+    memcpy(key->mac, evpn->mac, sizeof(key->mac));
+    memcpy(key->ip, evpn->ip, sizeof(key->ip));
+    break;
+  case 3: /* Inclusive Multicast: RD, Ethernet Tag, Originator IP */
+    if (!evpn->originator_ip[0]) return ERR;
+    key->eth_tag = evpn->eth_tag;
+    memcpy(key->originator_ip, evpn->originator_ip, sizeof(key->originator_ip));
+    break;
+  case 4: /* Ethernet Segment: RD, ESI, Originator IP */
+    if (!evpn->esi[0] || !evpn->originator_ip[0]) return ERR;
+    memcpy(key->esi, evpn->esi, sizeof(key->esi));
+    memcpy(key->originator_ip, evpn->originator_ip, sizeof(key->originator_ip));
+    break;
+  case 5: /* IP Prefix: RD, Ethernet Tag, IP prefix length, IP prefix (RFC 9136, 3.1) */
+    if (!evpn->prefix[0]) return ERR;
+    key->eth_tag = evpn->eth_tag;
+    memcpy(key->prefix, evpn->prefix, sizeof(key->prefix));
+    break;
+  default:
+    return ERR;
+  }
+
+  return SUCCESS;
+}
+
+static void bgp_evpn_rib_val_free(struct bgp_peer *peer, struct bgp_evpn_rib_val *val)
+{
+  struct bgp_misc_structs *bms = bgp_select_misc_db(peer->type);
+
+  if (!val) return;
+
+  if (val->attr) bgp_attr_unintern(peer, val->attr);
+  if (val->attr_extra) bgp_attr_extra_free(peer, &val->attr_extra);
+  if (bms && bms->bgp_extra_data_free) (*bms->bgp_extra_data_free)(&val->bmed);
+
+  free(val);
+}
+
+static void bgp_evpn_rib_update(struct bgp_msg_data *bmd, struct bgp_attr *attr,
+                                struct bgp_attr_extra *attr_extra, int idx, int type)
+{
+  struct bgp_peer *peer = bmd->peer;
+  struct bgp_misc_structs *bms = bgp_select_misc_db(peer->type);
+  struct bgp_evpn_rib_key key;
+  struct bgp_evpn_rib_val *val = NULL, *val_prev = NULL;
+  char bgp_peer_str[INET6_ADDRSTRLEN];
+  int ret;
+
+  if (!bms || bms->skip_rib || !bgp_evpn_rib_map || !attr_extra || !attr_extra->evpn) return;
+
+  if (bgp_evpn_rib_key_build(&key, peer, attr_extra) == ERR) return;
+
+  if (attr) {
+    struct bgp_info ri_tmp;
+
+    val = calloc(1, sizeof(*val));
+    if (!val) goto malloc_fail;
+
+    val->attr = bgp_attr_intern(peer, attr);
+
+    val->attr_extra = malloc(sizeof(struct bgp_attr_extra));
+    if (!val->attr_extra) goto malloc_fail;
+    memcpy(val->attr_extra, attr_extra, sizeof(struct bgp_attr_extra));
+
+    /* BGP-LS pointer refers to the packet buffer: do not retain it */
+    val->attr_extra->ls.ptr = NULL;
+    val->attr_extra->ls.len = 0;
+
+    val->attr_extra->evpn = malloc(sizeof(*attr_extra->evpn));
+    if (!val->attr_extra->evpn) goto malloc_fail;
+    memcpy(val->attr_extra->evpn, attr_extra->evpn, sizeof(*attr_extra->evpn));
+
+    if (bms->bgp_extra_data_process) {
+      memset(&ri_tmp, 0, sizeof(ri_tmp));
+      ri_tmp.peer = peer;
+      (*bms->bgp_extra_data_process)(&bmd->extra, &ri_tmp, idx, type);
+      val->bmed = ri_tmp.bmed;
+    }
+
+    ret = cdada_map_insert_replace(bgp_evpn_rib_map, &key, val, (void **) &val_prev);
+    if (ret != CDADA_SUCCESS) {
+      bgp_peer_print(peer, bgp_peer_str, INET6_ADDRSTRLEN);
+      Log(LOG_WARNING, "WARN ( %s/%s ): [%s] EVPN RIB InsertReplace failed\n", config.name, bms->log_str, bgp_peer_str);
+      bgp_evpn_rib_val_free(peer, val);
+    }
+    else if (val_prev) {
+      bgp_evpn_rib_val_free(peer, val_prev);
+    }
+  }
+  else {
+    ret = cdada_map_find(bgp_evpn_rib_map, &key, (void **) &val);
+    if (ret == CDADA_SUCCESS && val) {
+      cdada_map_erase(bgp_evpn_rib_map, &key);
+      bgp_evpn_rib_val_free(peer, val);
+    }
+  }
+
+  return;
+
+malloc_fail:
+  Log(LOG_ERR, "ERROR ( %s/%s ): malloc() failed (EVPN RIB entry). Exiting ..\n", config.name, bms->log_str);
+  exit_gracefully(1);
+}
+
+static void bgp_evpn_rib_trav_print_cb(const cdada_map_t *m, const void *k, void *v, void *o)
+{
+  struct bgp_evpn_rib_trav_print *trav = o;
+  const struct bgp_evpn_rib_key *key = k;
+  struct bgp_evpn_rib_val *val = v;
+
+  if (!host_addr_cmp(&trav->peer->addr, &key->peer->addr)) {
+    struct bgp_info ri_local;
+    char event_type[] = "dump";
+
+    memset(&ri_local, 0, sizeof(ri_local));
+    ri_local.peer = key->peer;
+    ri_local.attr = val->attr;
+    ri_local.attr_extra = val->attr_extra;
+    ri_local.bmed = val->bmed;
+
+    bgp_peer_log_msg(NULL, &ri_local, AFI_L2VPN, SAFI_EVPN, trav->tag, event_type,
+                     config.bgp_table_dump_output, NULL, BGP_LOG_TYPE_MISC);
+    (*trav->num_entries)++;
+  }
+}
+
+static void bgp_evpn_rib_trav_del_cb(const cdada_map_t *m, const void *k, void *v, void *o)
+{
+  struct bgp_evpn_rib_trav_del *trav = o;
+  const struct bgp_evpn_rib_key *key = k;
+
+  if (!host_addr_cmp(&trav->peer->addr, &key->peer->addr)) {
+    cdada_list_push_back(trav->list_del, key);
+  }
+}
+
+void bgp_evpn_info_print(struct bgp_peer *peer, u_int64_t *num_entries, bgp_tag_t *tag)
+{
+  struct bgp_evpn_rib_trav_print trav;
+
+  if (!peer || !num_entries || !bgp_evpn_rib_map || cdada_map_empty(bgp_evpn_rib_map)) return;
+
+  trav.peer = peer;
+  trav.tag = tag;
+  trav.num_entries = num_entries;
+
+  cdada_map_traverse(bgp_evpn_rib_map, bgp_evpn_rib_trav_print_cb, &trav);
+}
+
+void bgp_evpn_info_delete(struct bgp_peer *peer)
+{
+  struct bgp_misc_structs *bms;
+  struct bgp_evpn_rib_trav_del trav;
+  struct bgp_evpn_rib_key key;
+
+  if (!peer || !bgp_evpn_rib_map || cdada_map_empty(bgp_evpn_rib_map)) return;
+
+  bms = bgp_select_misc_db(peer->type);
+  if (!bms) return;
+
+  trav.peer = peer;
+  trav.list_del = cdada_list_create(struct bgp_evpn_rib_key);
+  if (!trav.list_del) return;
+
+  cdada_map_traverse(bgp_evpn_rib_map, bgp_evpn_rib_trav_del_cb, &trav);
+
+  while (cdada_list_first(trav.list_del, &key) == CDADA_SUCCESS) {
+    struct bgp_evpn_rib_val *val = NULL;
+
+    if (cdada_map_find(bgp_evpn_rib_map, &key, (void **) &val) == CDADA_SUCCESS && val) {
+      if (bms->msglog_backend_methods) {
+        struct bgp_info ri_local;
+        char event_type[] = "log";
+
+        memset(&ri_local, 0, sizeof(ri_local));
+        ri_local.peer = key.peer;
+        ri_local.attr = val->attr;
+        ri_local.attr_extra = val->attr_extra;
+        ri_local.bmed = val->bmed;
+
+        bgp_peer_log_msg(NULL, &ri_local, AFI_L2VPN, SAFI_EVPN, bms->tag, event_type,
+                         bms->msglog_output, NULL, BGP_LOG_TYPE_DELETE);
+      }
+
+      cdada_map_erase(bgp_evpn_rib_map, &key);
+      bgp_evpn_rib_val_free(peer, val);
+    }
+
+    cdada_list_pop_front(trav.list_del);
+  }
+
+  cdada_list_destroy(trav.list_del);
+}
+
+
 int bgp_evpn_nlri_parse(struct bgp_msg_data *bmd, struct bgp_attr *attr,
                         struct bgp_attr_extra *attr_extra, struct bgp_nlri *info, int type)
 {
@@ -603,9 +876,12 @@ int bgp_evpn_nlri_parse(struct bgp_msg_data *bmd, struct bgp_attr *attr,
     }
 
     /*
-       Avoid unsupported AFI indexing paths until EVPN RIB storage is implemented.
-       For now, emit EVPN records via msglog only.
+       EVPN routes are kept in a dedicated map (not in the AFI/SAFI indexed
+       RIB tables) so that they can be dumped at regular intervals.
     */
+    bgp_evpn_rib_update(bmd, attr, attr_extra, idx, type);
+
+    /* real-time logging */
     if (bms->msglog_backend_methods) {
       struct bgp_info ri_local;
       char event_type[] = "log";
