@@ -395,18 +395,20 @@ bgp_attr_parse_tunnel_encap(struct bgp_peer *peer, u_int16_t len, struct bgp_att
 */
 cdada_map_t *bgp_evpn_rib_map = NULL;
 
+/*
+   The map key is compared as raw bytes and cdada only supports keys up to 256
+   bytes, hence the route-type specific key fields (a binary subset of the EVPN
+   NLRI, see bgp_evpn_rib_key_build()) are packed into a single zero-padded
+   buffer instead of one buffer per field.
+*/
 struct bgp_evpn_rib_key {
   struct bgp_peer *peer;
   u_int32_t path_id;
-  u_int32_t eth_tag;
   u_int8_t route_type;
-  char rd[SHORTSHORTBUFLEN];
-  char esi[32];
-  char mac[18];
-  char ip[INET6_ADDRSTRLEN];
-  char prefix[INET6_ADDRSTRLEN + 5];
-  char originator_ip[INET6_ADDRSTRLEN];
+  u_char data[96];
 };
+
+typedef char bgp_evpn_rib_key_size_check[(sizeof(struct bgp_evpn_rib_key) <= 256) ? 1 : -1];
 
 struct bgp_evpn_rib_val {
   struct bgp_attr *attr;
@@ -429,22 +431,43 @@ void bgp_evpn_init(void)
 {
   bgp_evpn_rib_map = cdada_map_create(struct bgp_evpn_rib_key);
   if (!bgp_evpn_rib_map) {
-    Log(LOG_ERR, "ERROR ( %s/core/BGP ): Unable to allocate bgp_evpn_rib_map. Exiting ..\n", config.name);
+    Log(LOG_ERR, "ERROR ( %s/core/BGP ): Unable to allocate bgp_evpn_rib_map (key size %zu bytes, cdada max is 256). Exiting ..\n",
+        config.name, sizeof(struct bgp_evpn_rib_key));
     exit_gracefully(1);
   }
 }
 
+/* Validates an address length byte (in bits) at offset off of the NLRI payload and returns the offset past the address or ERR */
+static int bgp_evpn_rib_key_addr_end(const u_char *p, int n, int off, int allow_wildcard)
+{
+  int bits, bytes;
+
+  if (off + 1 > n) return ERR;
+  bits = p[off];
+
+  if (bits == 0 && allow_wildcard) return off + 1;
+  if (bits != 32 && bits != 128) return ERR;
+
+  bytes = bits / 8;
+  if (off + 1 + bytes > n) return ERR;
+
+  return off + 1 + bytes;
+}
+
 /*
-   Builds the RIB key for a decoded EVPN route. Only the fields that are part
-   of the route key for the given route type are used (RFC 7432 for types 1-4,
-   RFC 9136 for type 5), so that updates changing non-key attributes (ie. label,
-   GW IP address) replace the existing entry instead of creating a new one.
+   Builds the RIB key for a decoded EVPN route out of the raw NLRI payload (p, n),
+   keeping only the fields that are part of the route key for the given route
+   type (RFC 7432 for types 1-4, RFC 9136 for type 5), so that updates changing
+   non-key attributes (ie. label, GW IP address) replace the existing entry
+   instead of creating a new one. The key is a binary prefix of the NLRI, ie.
+   for type 2: RD, ESI, Ethernet Tag, MAC length and MAC, IP length and IP.
    Returns ERR if the route type is not handled or the route was not decoded.
 */
 static int bgp_evpn_rib_key_build(struct bgp_evpn_rib_key *key, struct bgp_peer *peer,
-                                  struct bgp_attr_extra *attr_extra)
+                                  struct bgp_attr_extra *attr_extra, const u_char *p, int n)
 {
   struct bgp_evpn_data *evpn = attr_extra->evpn;
+  int off, end = ERR;
 
   /* zeroing first: the key is compared as raw bytes by the map */
   memset(key, 0, sizeof(*key));
@@ -452,40 +475,49 @@ static int bgp_evpn_rib_key_build(struct bgp_evpn_rib_key *key, struct bgp_peer 
   key->path_id = attr_extra->path_id;
   key->route_type = evpn->route_type;
 
-  if (!evpn->rd[0]) return ERR;
-  memcpy(key->rd, evpn->rd, sizeof(key->rd));
+  if (!p || !evpn->rd[0]) return ERR;
 
   switch (evpn->route_type) {
-  case 1: /* Ethernet A-D: RD, ESI, Ethernet Tag */
-    if (!evpn->esi[0]) return ERR;
-    memcpy(key->esi, evpn->esi, sizeof(key->esi));
-    key->eth_tag = evpn->eth_tag;
+  case 1: /* Ethernet A-D: RD(8), ESI(10), Ethernet Tag(4); the label is excluded */
+    if (n < 8 + 10 + 4 + 3) return ERR;
+    end = 8 + 10 + 4;
     break;
-  case 2: /* MAC/IP: RD, ESI, Ethernet Tag, MAC, IP */
-    if (!evpn->esi[0]) return ERR;
-    memcpy(key->esi, evpn->esi, sizeof(key->esi));
-    key->eth_tag = evpn->eth_tag;
-    memcpy(key->mac, evpn->mac, sizeof(key->mac));
-    memcpy(key->ip, evpn->ip, sizeof(key->ip));
+  case 2: /* MAC/IP: RD, ESI, Ethernet Tag, MAC length + MAC, IP length + IP; the labels are excluded */
+    if (n < 8 + 10 + 4 + 1 + 1) return ERR;
+    off = 8 + 10 + 4;
+    if (p[off] != 0 && p[off] != 48) return ERR;
+    off += 1 + (p[off] / 8);
+    end = bgp_evpn_rib_key_addr_end(p, n, off, TRUE);
     break;
-  case 3: /* Inclusive Multicast: RD, Ethernet Tag, Originator IP */
-    if (!evpn->originator_ip[0]) return ERR;
-    key->eth_tag = evpn->eth_tag;
-    memcpy(key->originator_ip, evpn->originator_ip, sizeof(key->originator_ip));
+  case 3: /* Inclusive Multicast: RD, Ethernet Tag, Originator IP length + IP */
+    if (n < 8 + 4 + 1) return ERR;
+    end = bgp_evpn_rib_key_addr_end(p, n, 8 + 4, FALSE);
     break;
-  case 4: /* Ethernet Segment: RD, ESI, Originator IP */
-    if (!evpn->esi[0] || !evpn->originator_ip[0]) return ERR;
-    memcpy(key->esi, evpn->esi, sizeof(key->esi));
-    memcpy(key->originator_ip, evpn->originator_ip, sizeof(key->originator_ip));
+  case 4: /* Ethernet Segment: RD, ESI, Originator IP length + IP */
+    if (n < 8 + 10 + 1) return ERR;
+    end = bgp_evpn_rib_key_addr_end(p, n, 8 + 10, FALSE);
     break;
-  case 5: /* IP Prefix: RD, Ethernet Tag, IP prefix length, IP prefix (RFC 9136, 3.1) */
-    if (!evpn->prefix[0]) return ERR;
-    key->eth_tag = evpn->eth_tag;
-    memcpy(key->prefix, evpn->prefix, sizeof(key->prefix));
-    break;
+  case 5: { /* IP Prefix: RD, Ethernet Tag, IP prefix length + IP prefix (RFC 9136, 3.1); ESI, GW IP and label are excluded */
+    int rem, addr_bytes;
+
+    if (n < 8 + 10 + 4 + 1) return ERR;
+    rem = n - (8 + 10 + 4 + 1);
+    addr_bytes = (rem == 4 + 4 + 3) ? 4 : ((rem == 16 + 16 + 3) ? 16 : 0);
+    if (!addr_bytes) return ERR;
+
+    memcpy(key->data, p, 8);                       /* RD */
+    memcpy(key->data + 8, p + 8 + 10, 4);          /* Ethernet Tag */
+    key->data[12] = p[8 + 10 + 4];                 /* IP prefix length */
+    memcpy(key->data + 13, p + 8 + 10 + 4 + 1, addr_bytes);
+
+    return SUCCESS;
+  }
   default:
     return ERR;
   }
+
+  if (end == ERR || end > (int) sizeof(key->data)) return ERR;
+  memcpy(key->data, p, end);
 
   return SUCCESS;
 }
@@ -504,7 +536,8 @@ static void bgp_evpn_rib_val_free(struct bgp_peer *peer, struct bgp_evpn_rib_val
 }
 
 static void bgp_evpn_rib_update(struct bgp_msg_data *bmd, struct bgp_attr *attr,
-                                struct bgp_attr_extra *attr_extra, int idx, int type)
+                                struct bgp_attr_extra *attr_extra, int idx, int type,
+                                const u_char *route_ptr, int route_bytes)
 {
   struct bgp_peer *peer = bmd->peer;
   struct bgp_misc_structs *bms = bgp_select_misc_db(peer->type);
@@ -515,7 +548,7 @@ static void bgp_evpn_rib_update(struct bgp_msg_data *bmd, struct bgp_attr *attr,
 
   if (!bms || bms->skip_rib || !bgp_evpn_rib_map || !attr_extra || !attr_extra->evpn) return;
 
-  if (bgp_evpn_rib_key_build(&key, peer, attr_extra) == ERR) return;
+  if (bgp_evpn_rib_key_build(&key, peer, attr_extra, route_ptr, route_bytes) == ERR) return;
 
   if (attr) {
     struct bgp_info ri_tmp;
@@ -879,7 +912,7 @@ int bgp_evpn_nlri_parse(struct bgp_msg_data *bmd, struct bgp_attr *attr,
        EVPN routes are kept in a dedicated map (not in the AFI/SAFI indexed
        RIB tables) so that they can be dumped at regular intervals.
     */
-    bgp_evpn_rib_update(bmd, attr, attr_extra, idx, type);
+    bgp_evpn_rib_update(bmd, attr, attr_extra, idx, type, route_ptr, route_bytes);
 
     /* real-time logging */
     if (bms->msglog_backend_methods) {
