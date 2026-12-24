@@ -27,6 +27,9 @@
 #define BGP_TUNNEL_ENCAP_SUB_ENCAP      1
 #define BGP_TUNNEL_BUF_SZ               4096
 
+/* highest EVPN route type decoded by bgp_evpn_nlri_parse() */
+#define BGP_EVPN_RT_MAX		8
+
 struct bgp_evpn_data
 {
   u_int8_t route_type;
@@ -41,6 +44,11 @@ struct bgp_evpn_data
   char gw_ip[INET6_ADDRSTRLEN];
   char originator_ip[INET6_ADDRSTRLEN];
   char label[SHORTSHORTBUFLEN];
+  /* RFC 9251 multicast route types (6, 7, 8) */
+  char mcast_src[INET6_ADDRSTRLEN]; /* "*" if wildcard */
+  char mcast_grp[INET6_ADDRSTRLEN]; /* "*" if wildcard */
+  u_int8_t mc_flags;
+  u_int8_t mc_max_resp_time;        /* type 8 only */
 };
 
 /*

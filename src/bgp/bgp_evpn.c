@@ -99,6 +99,77 @@ static int evpn_addr_to_str(const u_char *addr_ptr, u_int8_t addr_len_bits, char
   return ERR;
 }
 
+/*
+   RFC 9251 multicast route types: 6 (SMET), 7 (Membership Report Synch) and
+   8 (Leave Synch). Layouts, following the RD (already decoded):
+   6: ETag, SrcLen, Src, GrpLen, Grp, OrigLen, Orig, Flags
+   7: ESI, ETag, SrcLen, Src, GrpLen, Grp, OrigLen, Orig, Flags
+   8: ESI, ETag, SrcLen, Src, GrpLen, Grp, OrigLen, Orig, Reserved(4), MaxRespTime, Flags
+   Source and group length can be 0 (wildcard), 32 or 128 bits; originator 32 or 128.
+*/
+static int evpn_parse_mcast_addr(const u_char *p, int len, int *off, int allow_wildcard, char *dst, size_t dst_len)
+{
+  u_int8_t addr_len_bits;
+  int addr_bytes;
+
+  if (*off + 1 > len) return ERR;
+  addr_len_bits = p[*off];
+  (*off)++;
+
+  if (addr_len_bits == 0 && allow_wildcard) {
+    snprintf(dst, dst_len, "*");
+    return SUCCESS;
+  }
+
+  if (addr_len_bits != 32 && addr_len_bits != 128) return ERR;
+
+  addr_bytes = addr_len_bits / 8;
+  if (*off + addr_bytes > len) return ERR;
+
+  if (evpn_addr_to_str(p + *off, addr_len_bits, dst, dst_len) == ERR) return ERR;
+  *off += addr_bytes;
+
+  return SUCCESS;
+}
+
+static int evpn_parse_mcast(const u_char *p, int len, u_int8_t route_type, struct bgp_evpn_data *evpn)
+{
+  u_int32_t tmp32;
+  int off = 8; /* RD */
+
+  if (route_type == 7 || route_type == 8) {
+    if (off + 10 > len) return ERR;
+    evpn_esi_to_str(p + off, evpn->esi, sizeof(evpn->esi));
+    off += 10;
+  }
+
+  if (off + 4 > len) return ERR;
+  memcpy(&tmp32, p + off, 4);
+  evpn->eth_tag = ntohl(tmp32);
+  off += 4;
+
+  if (evpn_parse_mcast_addr(p, len, &off, TRUE, evpn->mcast_src, sizeof(evpn->mcast_src)) == ERR) return ERR;
+  if (evpn_parse_mcast_addr(p, len, &off, TRUE, evpn->mcast_grp, sizeof(evpn->mcast_grp)) == ERR) return ERR;
+
+  /* mandatory, so no wildcard; the length byte gives the address family */
+  if (off < len) evpn->ip_len = p[off];
+  if (evpn_parse_mcast_addr(p, len, &off, FALSE, evpn->originator_ip, sizeof(evpn->originator_ip)) == ERR) return ERR;
+
+  if (route_type == 8) {
+    if (off + 4 + 1 > len) return ERR;
+    off += 4; /* Reserved */
+    evpn->mc_max_resp_time = p[off];
+    off++;
+  }
+
+  if (off + 1 > len) return ERR;
+  evpn->mc_flags = p[off];
+  off++;
+
+  /* the NLRI must be consumed exactly */
+  return (off == len) ? SUCCESS : ERR;
+}
+
 /* RFC 6514 PMSI Tunnel attribute (optional transitive, type 22) */
 int
 bgp_attr_parse_pmsi_tunnel(struct bgp_peer *peer, u_int16_t len, struct bgp_attr *attr, char *ptr, u_int8_t flag)
@@ -412,9 +483,10 @@ static int bgp_evpn_rib_key_addr_end(const u_char *p, int n, int off, int allow_
 /*
    Builds the RIB key for a decoded EVPN route out of the raw NLRI payload (p, n),
    keeping only the fields that are part of the route key for the given route
-   type (RFC 7432 for types 1-4, RFC 9136 for type 5), so that updates changing
-   non-key attributes (ie. label, GW IP address) replace the existing entry
-   instead of creating a new one. The key is a binary prefix of the NLRI, ie.
+   type (RFC 7432 for types 1-4, RFC 9136 for type 5, RFC 9251 for types 6-8), so
+   that updates changing non-key attributes (ie. label, GW IP address, flags)
+   replace the existing entry instead of creating a new one.
+   The key is a binary prefix of the NLRI, ie.
    for type 2: RD, ESI, Ethernet Tag, MAC length and MAC, IP length and IP.
    Returns ERR if the route type is not handled or the route was not decoded.
 */
@@ -467,6 +539,18 @@ static int bgp_evpn_rib_key_build(struct bgp_evpn_rib_key *key, struct bgp_peer 
 
     return SUCCESS;
   }
+  case 6: /* SMET: RD, Ethernet Tag, Source, Group, Originator (Flags excluded, RFC 9251) */
+  case 7: /* Membership Report Synch: as 6, plus ESI */
+  case 8: /* Leave Synch: as 7 (Reserved, Max Response Time, Flags excluded) */
+    if (!evpn->mcast_grp[0]) return ERR; /* not decoded */
+    off = (evpn->route_type == 6) ? (8 + 4) : (8 + 10 + 4);
+    if (n < off) return ERR;
+    off = bgp_evpn_rib_key_addr_end(p, n, off, TRUE); /* source, can be a wildcard */
+    if (off == ERR) return ERR;
+    off = bgp_evpn_rib_key_addr_end(p, n, off, TRUE); /* group, can be a wildcard */
+    if (off == ERR) return ERR;
+    end = bgp_evpn_rib_key_addr_end(p, n, off, FALSE); /* originator */
+    break;
   default:
     return ERR;
   }
@@ -503,7 +587,15 @@ static void bgp_evpn_rib_update(struct bgp_msg_data *bmd, struct bgp_attr *attr,
 
   if (!bms || bms->skip_rib || !bgp_evpn_rib_map || !attr_extra || !attr_extra->evpn) return;
 
-  if (bgp_evpn_rib_key_build(&key, peer, attr_extra, route_ptr, route_bytes) == ERR) return;
+  if (bgp_evpn_rib_key_build(&key, peer, attr_extra, route_ptr, route_bytes) == ERR) {
+    /* unknown route type or route not decoded: do not store it in the RIB */
+    if (config.debug) {
+      bgp_peer_print(peer, bgp_peer_str, INET6_ADDRSTRLEN);
+      Log(LOG_DEBUG, "DEBUG ( %s/%s ): [%s] EVPN route_type=%u not stored in RIB (unsupported or not decoded)\n",
+          config.name, bms->log_str, bgp_peer_str, attr_extra->evpn->route_type);
+    }
+    return;
+  }
 
   if (attr) {
     struct bgp_info ri_tmp;
@@ -697,12 +789,12 @@ int bgp_evpn_nlri_parse(struct bgp_msg_data *bmd, struct bgp_attr *attr,
     /* EVPN route_len is encoded in octets (not bits). */
     route_bytes = route_len;
 
-    if ((route_type < 1 || route_type > 5 || route_bytes > (end - 2)) && end >= 6) {
+    if ((route_type < 1 || route_type > BGP_EVPN_RT_MAX || route_bytes > (end - 2)) && end >= 6) {
       u_int8_t rt2 = pnt[4];
       u_int8_t rl2 = pnt[5];
       int rb2 = rl2;
 
-      if (rt2 >= 1 && rt2 <= 5 && rb2 <= (end - 6)) {
+      if (rt2 >= 1 && rt2 <= BGP_EVPN_RT_MAX && rb2 <= (end - 6)) {
         evpn_has_path_id = TRUE;
         memcpy(&attr_extra->path_id, pnt, 4);
         attr_extra->path_id = ntohl(attr_extra->path_id);
@@ -723,7 +815,7 @@ int bgp_evpn_nlri_parse(struct bgp_msg_data *bmd, struct bgp_attr *attr,
       u_int8_t rl2 = pnt[5];
       int rb2 = rl2;
 
-      if (rt2 >= 1 && rt2 <= 5 && rb2 <= (end - 6)) {
+      if (rt2 >= 1 && rt2 <= BGP_EVPN_RT_MAX && rb2 <= (end - 6)) {
         evpn_has_path_id = TRUE;
         memcpy(&attr_extra->path_id, pnt, 4);
         attr_extra->path_id = ntohl(attr_extra->path_id);
@@ -848,6 +940,29 @@ int bgp_evpn_nlri_parse(struct bgp_msg_data *bmd, struct bgp_attr *attr,
           bgp_label2str(attr_extra->evpn->label, route_ptr + off + 1 + 2 * addr_bytes);
         }
       }
+    }
+    else if (route_type >= 6 && route_type <= BGP_EVPN_RT_MAX) { /* RFC 9251 multicast routes */
+      if (evpn_parse_mcast(route_ptr, route_bytes, route_type, attr_extra->evpn) == ERR) {
+        /* leave the route undecoded: it is not stored in the RIB */
+        u_int8_t rt = attr_extra->evpn->route_type;
+        char rd[SHORTSHORTBUFLEN];
+
+        memcpy(rd, attr_extra->evpn->rd, sizeof(rd));
+        memset(attr_extra->evpn, 0, sizeof(*attr_extra->evpn));
+        attr_extra->evpn->route_type = rt;
+        memcpy(attr_extra->evpn->rd, rd, sizeof(rd));
+
+        if (config.debug) {
+          bgp_peer_print(peer, bgp_peer_str, INET6_ADDRSTRLEN);
+          Log(LOG_DEBUG, "DEBUG ( %s/%s ): [%s] malformed EVPN route_type=%u route_len=%u\n",
+              config.name, bms->log_str, bgp_peer_str, route_type, route_len);
+        }
+      }
+    }
+    else if (config.debug) {
+      bgp_peer_print(peer, bgp_peer_str, INET6_ADDRSTRLEN);
+      Log(LOG_DEBUG, "DEBUG ( %s/%s ): [%s] unsupported EVPN route_type=%u route_len=%u, not decoded\n",
+          config.name, bms->log_str, bgp_peer_str, route_type, route_len);
     }
 
     if (config.debug) {
@@ -996,6 +1111,16 @@ void bgp_evpn_log_route_json(json_t *obj, struct bgp_info *ri)
 
     if (evpn->label[0]) {
       json_object_set_new_nocheck(obj, "evpn_label", json_string(evpn->label));
+    }
+
+    if (evpn->route_type >= 6 && evpn->route_type <= BGP_EVPN_RT_MAX && evpn->mcast_grp[0]) {
+      json_object_set_new_nocheck(obj, "evpn_mcast_src", json_string(evpn->mcast_src));
+      json_object_set_new_nocheck(obj, "evpn_mcast_grp", json_string(evpn->mcast_grp));
+      json_object_set_new_nocheck(obj, "evpn_mc_flags", json_integer((json_int_t)evpn->mc_flags));
+
+      if (evpn->route_type == 8) {
+        json_object_set_new_nocheck(obj, "evpn_mc_max_resp_time", json_integer((json_int_t)evpn->mc_max_resp_time));
+      }
     }
   }
 
