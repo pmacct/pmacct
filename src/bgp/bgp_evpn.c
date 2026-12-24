@@ -25,45 +25,19 @@
 
 cdada_map_t *bgp_evpn_rib_map = NULL;
 
+/* wire format RDs are 8 bytes: the cast done by bgp_rd_ntoh() relies on it */
+typedef char evpn_rd_size_check[(sizeof(rd_t) == 8) ? 1 : -1];
+
 static int evpn_parse_rd_to_str(const u_char *rd_ptr, char *rd_str, size_t rd_str_len)
 {
   rd_t rd;
-  u_int32_t tmp32;
-  u_int16_t tmp16;
-  struct rd_ip *rdi;
-  struct rd_as *rda;
-  struct rd_as4 *rda4;
 
   if (!rd_ptr || !rd_str || !rd_str_len) return ERR;
 
-  memset(&rd, 0, sizeof(rd));
-  memcpy(&rd.type, rd_ptr, 2);
-  rd.type = ntohs(rd.type);
+  memcpy(&rd, rd_ptr, sizeof(rd));
 
-  switch (rd.type) {
-  case RD_TYPE_AS:
-    rda = (struct rd_as *) &rd;
-    memcpy(&tmp16, rd_ptr + 2, 2);
-    memcpy(&tmp32, rd_ptr + 4, 4);
-    rda->as = ntohs(tmp16);
-    rda->val = ntohl(tmp32);
-    break;
-  case RD_TYPE_IP:
-    rdi = (struct rd_ip *) &rd;
-    memcpy(&rdi->ip.s_addr, rd_ptr + 2, 4);
-    memcpy(&tmp16, rd_ptr + 6, 2);
-    rdi->val = ntohs(tmp16);
-    break;
-  case RD_TYPE_AS4:
-    rda4 = (struct rd_as4 *) &rd;
-    memcpy(&tmp32, rd_ptr + 2, 4);
-    memcpy(&tmp16, rd_ptr + 6, 2);
-    rda4->as = ntohl(tmp32);
-    rda4->val = ntohs(tmp16);
-    break;
-  default:
-    return ERR;
-  }
+  /* converts from network byte order, fails on unsupported RD types */
+  if (bgp_rd_ntoh(&rd) == ERR) return ERR;
 
   bgp_rd_origin_set(&rd, RD_ORIGIN_BGP);
   bgp_rd2str(rd_str, &rd);
@@ -81,22 +55,21 @@ static void evpn_esi_to_str(const u_char *esi_ptr, char *esi_str, size_t esi_str
 
 static int evpn_addr_to_str(const u_char *addr_ptr, u_int8_t addr_len_bits, char *dst, size_t dst_len)
 {
-  if (!addr_ptr || !dst || !dst_len) return ERR;
+  struct host_addr ha;
+  u_int8_t af;
 
-  if (addr_len_bits == 32) {
-    struct in_addr ip4;
-    memcpy(&ip4, addr_ptr, sizeof(ip4));
-    if (!inet_ntop(AF_INET, &ip4, dst, dst_len)) return ERR;
-    return SUCCESS;
-  }
-  else if (addr_len_bits == 128) {
-    struct in6_addr ip6;
-    memcpy(&ip6, addr_ptr, sizeof(ip6));
-    if (!inet_ntop(AF_INET6, &ip6, dst, dst_len)) return ERR;
-    return SUCCESS;
-  }
+  /* addr_to_str() assumes an INET6_ADDRSTRLEN long buffer */
+  if (!addr_ptr || !dst || dst_len < INET6_ADDRSTRLEN) return ERR;
 
-  return ERR;
+  if (addr_len_bits == 32) af = AF_INET;
+  else if (addr_len_bits == 128) af = AF_INET6;
+  else return ERR;
+
+  memset(&ha, 0, sizeof(ha));
+  if (!raw_to_addr(&ha, (u_char *) addr_ptr, af)) return ERR;
+  if (!addr_to_str(dst, &ha)) return ERR;
+
+  return SUCCESS;
 }
 
 /*
@@ -605,17 +578,8 @@ static void bgp_evpn_rib_update(struct bgp_msg_data *bmd, struct bgp_attr *attr,
 
     val->attr = bgp_attr_intern(peer, attr);
 
-    val->attr_extra = malloc(sizeof(struct bgp_attr_extra));
+    val->attr_extra = bgp_attr_extra_clone(peer, attr_extra);
     if (!val->attr_extra) goto malloc_fail;
-    memcpy(val->attr_extra, attr_extra, sizeof(struct bgp_attr_extra));
-
-    /* BGP-LS pointer refers to the packet buffer: do not retain it */
-    val->attr_extra->ls.ptr = NULL;
-    val->attr_extra->ls.len = 0;
-
-    val->attr_extra->evpn = malloc(sizeof(*attr_extra->evpn));
-    if (!val->attr_extra->evpn) goto malloc_fail;
-    memcpy(val->attr_extra->evpn, attr_extra->evpn, sizeof(*attr_extra->evpn));
 
     if (bms->bgp_extra_data_process) {
       memset(&ri_tmp, 0, sizeof(ri_tmp));
@@ -866,9 +830,7 @@ int bgp_evpn_nlri_parse(struct bgp_msg_data *bmd, struct bgp_attr *attr,
           ip_bytes = ip_len / 8;
           attr_extra->evpn->ip_len = ip_len;
 
-          snprintf(attr_extra->evpn->mac, sizeof(attr_extra->evpn->mac),
-                   "%02x:%02x:%02x:%02x:%02x:%02x",
-                   mac_ptr[0], mac_ptr[1], mac_ptr[2], mac_ptr[3], mac_ptr[4], mac_ptr[5]);
+          etheraddr_string(mac_ptr, attr_extra->evpn->mac);
 
           if (((ip_len == 32) || (ip_len == 128)) && ip_len % 8 == 0 &&
               (off + 1 + mac_bytes + 1 + ip_bytes) <= route_bytes) {
@@ -926,14 +888,17 @@ int bgp_evpn_nlri_parse(struct bgp_msg_data *bmd, struct bgp_attr *attr,
         if (rem == 4 + 4 + 3 && prefix_len <= 32) addr_bytes = 4;
         else if (rem == 16 + 16 + 3 && prefix_len <= 128) addr_bytes = 16;
         if (addr_bytes) {
-          char prefix_ip[INET6_ADDRSTRLEN];
+          struct host_addr pfx_addr;
+          struct host_mask pfx_mask;
 
-          memset(prefix_ip, 0, sizeof(prefix_ip));
-          inet_ntop(addr_bytes == 4 ? AF_INET : AF_INET6,
-                    route_ptr + off + 1, prefix_ip, sizeof(prefix_ip));
+          memset(&pfx_addr, 0, sizeof(pfx_addr));
+          memset(&pfx_mask, 0, sizeof(pfx_mask));
+          raw_to_addr(&pfx_addr, route_ptr + off + 1, addr_bytes == 4 ? AF_INET : AF_INET6);
+          pfx_mask.family = pfx_addr.family;
+          pfx_mask.len = prefix_len;
 
-          snprintf(attr_extra->evpn->prefix, sizeof(attr_extra->evpn->prefix), "%s/%u",
-                   prefix_ip, prefix_len);
+          /* "ip/len" */
+          addr_mask_to_str(attr_extra->evpn->prefix, sizeof(attr_extra->evpn->prefix), &pfx_addr, &pfx_mask);
 
           (void) evpn_addr_to_str(route_ptr + off + 1 + addr_bytes, addr_bytes * 8,
                                   attr_extra->evpn->gw_ip, sizeof(attr_extra->evpn->gw_ip));
@@ -996,17 +961,7 @@ int bgp_evpn_nlri_parse(struct bgp_msg_data *bmd, struct bgp_attr *attr,
         ri_local.attr = bgp_attr_intern(peer, attr);
       }
 
-      ri_local.attr_extra = bgp_attr_extra_new(&ri_local);
-      if (ri_local.attr_extra) {
-        memcpy(ri_local.attr_extra, attr_extra, sizeof(struct bgp_attr_extra));
-        ri_local.attr_extra->evpn = malloc(sizeof(*attr_extra->evpn));
-        if (!ri_local.attr_extra->evpn) {
-          Log(LOG_ERR, "ERROR ( %s/%s ): malloc() failed (EVPN metadata copy). Exiting ..\n",
-              config.name, bms->log_str);
-          exit_gracefully(1);
-        }
-        memcpy(ri_local.attr_extra->evpn, attr_extra->evpn, sizeof(*attr_extra->evpn));
-      }
+      ri_local.attr_extra = bgp_attr_extra_clone(peer, attr_extra);
       if (bms->bgp_extra_data_process)
         (*bms->bgp_extra_data_process)(&bmd->extra, &ri_local, idx, type);
 

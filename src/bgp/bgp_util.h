@@ -67,6 +67,7 @@ extern void bgp_blackhole_link_misc_structs(struct bgp_misc_structs *);
 
 extern struct bgp_attr_extra *bgp_attr_extra_new(struct bgp_info *);
 extern void bgp_attr_extra_free(struct bgp_peer *, struct bgp_attr_extra **);
+extern struct bgp_attr_extra *bgp_attr_extra_clone(struct bgp_peer *, struct bgp_attr_extra *);
 extern struct bgp_attr_extra *bgp_attr_extra_get(struct bgp_info *);
 extern struct bgp_attr_extra *bgp_attr_extra_process(struct bgp_peer *, struct bgp_info *, afi_t, safi_t, struct bgp_attr_extra *);
 

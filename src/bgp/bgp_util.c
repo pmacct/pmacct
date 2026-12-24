@@ -305,6 +305,43 @@ void bgp_attr_extra_free(struct bgp_peer *peer, struct bgp_attr_extra **attr_ext
   }
 }
 
+/*
+   Deep copy of a bgp_attr_extra, ie. to retain it beyond the processing of the
+   BGP message it was built from. Members that only reference the BGP message
+   buffer (ie. ls) are not retained since the buffer is reused for the next
+   message.
+*/
+struct bgp_attr_extra *bgp_attr_extra_clone(struct bgp_peer *peer, struct bgp_attr_extra *src)
+{
+  struct bgp_misc_structs *bms;
+  struct bgp_attr_extra *new;
+
+  if (!peer || !src) return NULL;
+
+  bms = bgp_select_misc_db(peer->type);
+  if (!bms) return NULL;
+
+  new = malloc(sizeof(struct bgp_attr_extra));
+  if (!new) {
+    Log(LOG_ERR, "ERROR ( %s/%s ): malloc failed: bgp_attr_extra_clone. Exiting ..\n", config.name, bms->log_str);
+    exit_gracefully(1);
+  }
+
+  memcpy(new, src, sizeof(struct bgp_attr_extra));
+  memset(&new->ls, 0, sizeof(new->ls));
+
+  if (src->evpn) {
+    new->evpn = malloc(sizeof(*src->evpn));
+    if (!new->evpn) {
+      Log(LOG_ERR, "ERROR ( %s/%s ): malloc failed: bgp_attr_extra_clone (EVPN). Exiting ..\n", config.name, bms->log_str);
+      exit_gracefully(1);
+    }
+    memcpy(new->evpn, src->evpn, sizeof(*src->evpn));
+  }
+
+  return new;
+}
+
 /* Get bgp_info extra information for the given bgp_info */
 struct bgp_attr_extra *bgp_attr_extra_get(struct bgp_info *ri)
 {
