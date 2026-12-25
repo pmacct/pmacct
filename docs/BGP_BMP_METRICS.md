@@ -368,14 +368,15 @@ Title | Description
 }
 ~~~~
 
-### EVPN route-monitoring notes
+### EVPN monitoring notes
 
 For BGP and BMP route-monitoring metrics with `afi=25` and `safi=70`,
 EVPN fields are exported when available. The decoded route types are RT1
 (Ethernet A-D), RT2 (MAC/IP advertisement), RT3 (Inclusive Multicast),
 RT4 (Ethernet Segment), RT5 (IP Prefix), RT6 (Selective Multicast
 Ethernet Tag), RT7 (Multicast Membership Report Synchronization) and
-RT8 (Multicast Leave Synchronization).
+RT8 (Multicast Leave Synchronization). Output is JSON only and it can
+go to file, RabbitMQ/AMQP or Apache Kafka.
 
 Title | Description
 :----- | :-----------
@@ -409,3 +410,194 @@ Decoded EVPN routes are additionally stored in a dedicated EVPN
 RIB included in periodic BGP and BMP dumps and removed from the
 EVPN RIB when withdrawn or when the peer is deleted. Unsupported
 or malformed routes are not stored.
+
+### BGP-LS monitoring notes
+
+For BGP and BMP route-monitoring metrics with `afi=16388` (BGP-LS,
+RFC 7752/RFC 9552) and `safi=71` (BGP-LS) or `safi=72` (BGP-LS-VPN),
+BGP-LS NLRIs and the BGP-LS attribute (path attribute 29) are decoded
+and exported. Output is JSON only and it can go to file, RabbitMQ/
+AMQP or Apache Kafka. 
+
+Supported NLRI types are 1 (Node), 2 (Link), 3 (IPv4 Topology Prefix)
+and 4 (IPv6 Topology Prefix). Supported Protocol-IDs are IS-IS Level 1,
+IS-IS Level 2, OSPFv2, Direct, Static and OSPFv3 (OSPF is untested).
+
+Title | Description
+:----- | :-----------
+`log_type` | "update", "withdraw" or "delete" (`log` events only; not present in `dump` events)
+`nlri_type` | BGP-LS NLRI type name: "Node", "Link", "IPv4 Topology Prefix" or "IPv6 Topology Prefix". Numeric if the type is unknown.
+`proto` | BGP-LS Protocol-ID name, ie. "IS-IS Level 2". Numeric if the ID is unknown.
+`rd` | Route Distinguisher, only printed for `safi=72` (see limitations below)
+`local_asn`, `remote_asn` | Autonomous System Number from the Local/Remote Node Descriptors. `remote_*` is present for Link NLRIs only.
+`local_confed_asn`, `remote_confed_asn` | BGP Confederation Member ASN, only printed when non-zero
+`local_bgp_ls_id`, `remote_bgp_ls_id` | BGP-LS Identifier from the Node Descriptors
+`local_igp_rtr_id`, `remote_igp_rtr_id` | IGP Router-ID, printed for IS-IS only as System-ID (`xxxx.xxxx.xxxx`); a 7-octet value (pseudonode) gets a `-xx` suffix
+`pseudonode` | String "true" when an IS-IS Router-ID is a pseudonode. It is not prefixed with `local`/`remote`.
+`local_addr_v4`, `neigh_addr_v4` | Link NLRI: IPv4 interface and neighbor address
+`local_addr_v6`, `neigh_addr_v6` | Link NLRI: IPv6 interface and neighbor address
+`multi_topology_id` | Link and Topology Prefix NLRIs: Multi-Topology ID TLV as hex string (not interpreted), only if present
+`ip_reach` | Topology Prefix NLRIs: IP Reachability Information as `prefix/length`
+
+* **Node (1):** `local_*` node descriptors, plus node attributes.
+* **Link (2):** `local_*` and `remote_*` node descriptors, `local_addr_*`, `neigh_addr_*`, `multi_topology_id`, plus link attributes.
+* **IPv4/IPv6 Topology Prefix (3, 4):** `local_*` node descriptors, `multi_topology_id`, `ip_reach`, plus prefix attributes.
+
+#### BGP-LS attribute fields
+
+Title | TLV | Description
+:----- | :----- | :-----------
+`attr_node_flags` | 1024 | Node Flag Bits, hex
+`attr_node_name` | 1026 | Node name
+`attr_isis_area_id` | 1027 | IS-IS Area ID(s), array of hex strings
+`attr_v4_rid_local`, `attr_v6_rid_local` | 1028, 1029 | IPv4/IPv6 Router-ID of the local node
+`attr_v4_rid_remote`, `attr_v6_rid_remote` | 1030, 1031 | IPv4/IPv6 Router-ID of the remote node
+`attr_node_msd` | 266 | Node MSD, array of 4-hex-digit strings (MSD type, MSD value)
+`attr_link_msd` | 267 | Link MSD, same format as `attr_node_msd`
+`attr_multi_topology_id` | 263 | Multi-Topology ID(s), hex string
+`ll_lr_id` | 258 | Link Local/Remote Identifiers, array of hex strings
+`attr_admin_group` | 1088 | Administrative group (color), hex
+`attr_ext_admin_groups` | 1173 | Extended Administrative Groups, array of hex strings (one per 32-bit word)
+`attr_max_bw` | 1089 | Maximum link bandwidth, bits per second
+`attr_max_resv_bw` | 1090 | Maximum reservable bandwidth, bits per second
+`attr_unresv_bw` | 1091 | Unreserved bandwidth, array of values (one per priority), bits per second
+`attr_te_df_metric` | 1092 | TE default metric
+`attr_igp_metric` | 1095 | IGP metric (1 octet: IS-IS narrow, 6 bits; 2 octets: OSPF; 3 octets: IS-IS wide)
+`attr_srlg` | 1096 | Shared Risk Link Groups, array of hex strings
+`attr_link_name` | 1098 | Link name
+`attr_prefix_metric` | 1155 | Prefix metric
+`attr_sr_capabilities` | 1034 | see SR/SRv6 fields below
+`attr_srv6_capabilities` | 1038 | see SR/SRv6 fields below
+`attr_adj_sid` | 1099 | see SR/SRv6 fields below
+`attr_endx_sid` | 1106 | see SR/SRv6 fields below
+`attr_pfx_sid` | 1158 | see SR/SRv6 fields below
+`attr_srv6_endp_behavior` | 1250 | see SR/SRv6 fields below
+`attr_srv6_sid_structure` | 1252 | see SR/SRv6 fields below
+
+Some TLVs expand into several keys instead of a single `attr_*` key:
+
+Title | Source TLV | Description
+:----- | :----- | :-----------
+`adj_sid_flags`, `adj_sid_weight` | 1099 | Adjacency-SID flags (hex) and weight
+`adj_sid_label` / `adj_sid_index` | 1099 | SID as MPLS label (TLV length 7) or as index (length 8)
+`pfx_sid_flags`, `pfx_sid_alg` | 1158 | Prefix-SID flags (hex) and algorithm
+`pfx_sid_label` / `pfx_sid_index` | 1158 | SID as MPLS label (TLV length 7) or as index (length 8)
+`endx_sid_behavior`, `endx_sid_flags`, `endx_sid_alg`, `endx_sid_weight`, `endx_sid` | 1106 | SRv6 End.X SID: endpoint behavior code point, flags (hex), algorithm, weight and SID (IPv6 address)
+`end_sid_structure` | 1106 | Nested object with the SRv6 SID Structure sub-TLV, if present in the End.X SID TLV
+`end_sid_tlv_<type>` | 1106 | Hex dump of any other End.X SID sub-TLV
+`sr_cap_flags`, `sr_cap_ranges` | 1034 | SR Capabilities flags (hex) and array of `{range_size, label_base}` or `{range_size, index_base}`
+`srv6_cap_flags`, `srv6_sid_structure_support` | 1038 | SRv6 Capabilities flags (hex); `srv6_sid_structure_support` is `true` when the 0x8000 flag is set
+`srv6_endp_behavior`, `srv6_endp_behavior_name` | 1250 | Endpoint behavior code point and its name (End, End.X, End.T, End.DX2, End.DX2S, End.DT2U, End.DT2M, End.DX6, End.DX4, End.DT6, End.DT4, End.DT46), "Reserved/Unknown" otherwise
+`srv6_sid_locator_block_len`, `srv6_sid_locator_node_len`, `srv6_sid_function_len`, `srv6_sid_argument_len`, `srv6_sid_total_len`, `srv6_sid_valid` | 1252 | SRv6 SID Structure lengths (bits), their sum, and whether the sum fits in 128 bits (`srv6_sid_error` is added otherwise)
+
+Any attribute TLV without a decoder is exported as a hex string, bytes
+separated by dashes, under the key `attr_<tlv_type>`. 
+
+#### BGP-LS examples
+
+Node NLRI:
+~~~~
+{
+  "seq": 45,
+  "log_type": "update",
+  "timestamp": "2026-12-24 14:22:00.626813",
+  "event_type": "log",
+  "afi": 16388,
+  "safi": 71,
+  "peer_ip_src": "192.0.2.2",
+  "nlri_type": "Node",
+  "proto": "IS-IS Level 2",
+  "local_asn": 64496,
+  "local_bgp_ls_id": 0,
+  "local_igp_rtr_id": "0051.0100.0015",
+  "attr_node_name": "rtr-a.example.net",
+  "attr_isis_area_id": [
+    "000001"
+  ],
+  "attr_v4_rid_local": "198.51.100.15"
+}
+~~~~
+
+Link NLRI:
+~~~~
+{
+  "seq": 44,
+  "log_type": "update",
+  "timestamp": "2026-12-24 14:22:00.626787",
+  "event_type": "log",
+  "afi": 16388,
+  "safi": 71,
+  "peer_ip_src": "192.0.2.2",
+  "nlri_type": "Link",
+  "proto": "IS-IS Level 2",
+  "local_asn": 64496,
+  "local_bgp_ls_id": 0,
+  "local_igp_rtr_id": "0051.0100.0065",
+  "remote_asn": 64496,
+  "remote_bgp_ls_id": 0,
+  "remote_igp_rtr_id": "0051.0100.0014",
+  "local_addr_v4": "203.0.113.81",
+  "neigh_addr_v4": "203.0.113.80",
+  "ll_lr_id": [
+    "0x58",
+    "0x0"
+  ],
+  "attr_v4_rid_local": "198.51.100.65",
+  "attr_v4_rid_remote": "198.51.100.14",
+  "attr_admin_group": "0x0",
+  "attr_max_bw": 10000000000,
+  "attr_max_resv_bw": 0,
+  "attr_unresv_bw": [
+    0, 0, 0, 0, 0, 0, 0, 0
+  ],
+  "attr_te_df_metric": 10,
+  "attr_igp_metric": 10,
+  "attr_1122": "04-04-00-00-10-00-00-00-00-00-00-00-04-44-00-04-FF-FF-FF-FF",
+  "attr_ext_admin_groups": [
+    "0x0", "0x0", "0x0", "0x0", "0x0", "0x0", "0x0", "0x0"
+  ]
+}
+~~~~
+
+IPv4 Topology Prefix NLRI:
+~~~~
+{
+  "seq": 43,
+  "log_type": "update",
+  "timestamp": "2026-12-24 14:22:00.626770",
+  "event_type": "log",
+  "afi": 16388,
+  "safi": 71,
+  "peer_ip_src": "192.0.2.2",
+  "nlri_type": "IPv4 Topology Prefix",
+  "proto": "IS-IS Level 2",
+  "local_asn": 64496,
+  "local_bgp_ls_id": 0,
+  "local_igp_rtr_id": "0051.0100.0009",
+  "ip_reach": "198.51.100.9/32",
+  "attr_prefix_metric": 0,
+  "attr_1170": "20",
+  "attr_1171": "C6-33-64-09"
+}
+~~~~
+
+#### BGP-LS log and dump lifecycle
+
+* **update** and **withdraw**: logged as NLRIs are received in MP_REACH_NLRI and MP_UNREACH_NLRI. A withdraw for an NLRI that was never stored raises a warning.
+* **delete**: logged for each stored NLRI of a BGP peer when the peer is closed, with the last stored attributes.
+* **dump**: with `bgp_table_dump_*`/`bmp_table_dump_*`, each stored NLRI of a peer is exported with `event_type` "dump" and no `log_type`, inside the usual dump_init/dump_close batch.
+
+Malformed NLRIs (length checks, trailing bytes) are logged as warnings
+and the remaining BGP-LS NLRIs of that UPDATE are discarded. Unknown
+NLRI and Node Descriptor TLVs are skipped.
+
+#### BGP-LS limitations
+
+* The OSPF Area-ID (TLV 514), OSPF Route Type (264) and OSPF Router-ID descriptors are not decoded; IGP Router-ID is printed for IS-IS only.
+* `rd` is only printed for `safi=72` and the RD of the NLRI is not parsed yet, so it carries an all-zero value.
+* The BGP-LS Instance Identifier of the NLRI is skipped; `*_bgp_ls_id` is the Node Descriptor's BGP-LS Identifier.
+
+Topology Prefix NLRIs (types 3 and 4) are additionally stored in a
+dedicated IGP RIB (IPv4 and IPv6 unicast tables) which is used to
+resolve flow source and destination addresses to the longest-matching
+IGP prefix. They are removed when withdrawn or when the peer is deleted.
