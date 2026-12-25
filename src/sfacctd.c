@@ -120,6 +120,7 @@ int main(int argc,char **argv, char **envp)
   char config_file[SRVBUFLEN];
   unsigned char *sflow_packet;
   int logf, rc, yes=1, allowed;
+  struct timeval recv_timeout = { DEFAULT_RECV_TIMEOUT, 0 };
   struct host_addr addr;
   struct hosts_table allow;
   struct id_table bpas_table;
@@ -754,6 +755,10 @@ int main(int argc,char **argv, char **envp)
     rc = setsockopt(config.sock, SOL_SOCKET, SO_REUSEADDR, (char *) &yes, (socklen_t) sizeof(yes));
     if (rc < 0) Log(LOG_ERR, "WARN ( %s/core ): setsockopt() failed for SO_REUSEADDR.\n", config.name);
 
+    /* wake up regularly so that signals are handled also when no data is received */
+    rc = setsockopt(config.sock, SOL_SOCKET, SO_RCVTIMEO, (char *) &recv_timeout, (socklen_t) sizeof(recv_timeout));
+    if (rc < 0) Log(LOG_ERR, "WARN ( %s/core ): setsockopt() failed for SO_RCVTIMEO.\n", config.name);
+
 #if (defined HAVE_SO_BINDTODEVICE)
     if (config.nfacctd_interface)  {
       rc = setsockopt(config.sock, SOL_SOCKET, SO_BINDTODEVICE, config.nfacctd_interface, (socklen_t) strlen(config.nfacctd_interface));
@@ -1250,6 +1255,9 @@ int main(int argc,char **argv, char **envp)
 
   /* Main loop */
   for (;;) {
+    /* handle pending signals; done here, and not at the end of the loop, so
+       that it is not skipped when there is no data to process */
+    sigprocmask(SIG_UNBLOCK, &signal_set, NULL);
     sigprocmask(SIG_BLOCK, &signal_set, NULL);
 
     if (config.pcap_savefile) {
@@ -1312,6 +1320,7 @@ int main(int argc,char **argv, char **envp)
 #endif
     else {
       ret = recvfrom(config.sock, (unsigned char *)sflow_packet, SFLOW_MAX_MSG_SIZE, 0, (struct sockaddr *) &client, &clen);
+      if (ret < 0) continue; /* timeout or error */
     }
 
     spp.rawSample = pptrs.v4.f_header = sflow_packet;
@@ -1470,8 +1479,6 @@ int main(int argc,char **argv, char **envp)
     else if (tee_plugins) {
       process_SF_raw_packet(&spp, &pptrs, &req, (struct sockaddr *) &client);
     }
-    
-    sigprocmask(SIG_UNBLOCK, &signal_set, NULL);
   }
 }
 
