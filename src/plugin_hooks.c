@@ -991,6 +991,64 @@ void plugin_pipe_check(struct configuration *cfg)
   if (!cfg->pipe_zmq) cfg->pipe_homegrown = TRUE;
 }
 
+int plugin_pipe_drain(int pipe_fd)
+{
+  unsigned char *rgptr;
+  int ret;
+
+  do {
+    ret = read(pipe_fd, &rgptr, sizeof(rgptr));
+  } while (ret > 0 || (ret < 0 && errno == EINTR));
+
+  if (ret == 0) return FALSE;
+
+  return TRUE;
+}
+
+int plugin_pipe_resync(struct ring *rg, struct ch_status *status, u_int32_t bufsz, u_int32_t *seq)
+{
+  u_int64_t last_off, ring_sz;
+  char *last_ptr, *next_after_last;
+  u_int32_t last_seq, last_num, prev_seq;
+
+  if (!rg || !status || rg->end <= rg->base || bufsz == 0)
+    return PLUGIN_PIPE_RESYNC_POLL_AGAIN;
+
+  last_off = *(volatile u_int64_t *)&status->last_buf_off;
+  ring_sz = (u_int64_t)(rg->end - rg->base);
+
+  if (last_off > ring_sz || (ring_sz - last_off) < bufsz)
+    return PLUGIN_PIPE_RESYNC_POLL_AGAIN;
+
+  last_ptr = rg->base + last_off;
+  last_seq = ((volatile struct ch_buf_hdr *)last_ptr)->seq;
+  last_num = ((volatile struct ch_buf_hdr *)last_ptr)->num;
+
+  /* Producer is mid-wrap / resetting this slot */
+  if (last_seq == (u_int32_t)-1)
+    return PLUGIN_PIPE_RESYNC_POLL_AGAIN;
+
+  prev_seq = (*seq + MAX_SEQNUM - 1) % MAX_SEQNUM;
+  next_after_last = last_ptr + bufsz;
+  if ((u_int64_t)(rg->end - next_after_last) < bufsz)
+    next_after_last = rg->base;
+
+  /* Already at tip (stale wakeup) or startup spurious wakeup */
+  if ((next_after_last == rg->ptr && last_seq == prev_seq) ||
+      (rg->ptr == last_ptr && last_num == 0))
+    return PLUGIN_PIPE_RESYNC_POLL_AGAIN;
+
+  /* Producer committed expected slot between checks */
+  if (last_ptr == rg->ptr && last_seq == *seq)
+    return PLUGIN_PIPE_RESYNC_READY;
+
+  /* Genuine ring overrun; resync to last committed buffer */
+  rg->ptr = last_ptr;
+  *seq = last_seq;
+
+  return PLUGIN_PIPE_RESYNC_OVERRUN;
+}
+
 void P_zmq_pipe_init(void *zh, int *pipe_fd, u_int32_t *seq)
 {
   plugin_pipe_zmq_compile_check();

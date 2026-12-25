@@ -52,7 +52,6 @@ void amqp_plugin(int pipe_fd, struct configuration *cfgptr, void *ptr)
   pid_t core_pid = ((struct channels_list_entry *)ptr)->core_pid;
   struct networks_file_data nfd;
 
-  unsigned char *rgptr;
   int pollagain = TRUE;
   u_int32_t seq = 1, rg_err_count = 0;
 
@@ -279,7 +278,7 @@ void amqp_plugin(int pipe_fd, struct configuration *cfgptr, void *ptr)
           if (seq == 0) rg_err_count = FALSE;
         }
         else {
-          if ((ret = read(pipe_fd, &rgptr, sizeof(rgptr))) == 0) 
+          if (!plugin_pipe_drain(pipe_fd))
 	    exit_gracefully(1); /* we exit silently; something happened at the write end */
         }
 
@@ -291,16 +290,22 @@ void amqp_plugin(int pipe_fd, struct configuration *cfgptr, void *ptr)
             goto poll_again;
           }
           else {
-            rg_err_count++;
-            if (config.debug || (rg_err_count > MAX_RG_COUNT_ERR)) {
-              Log(LOG_WARNING, "WARN ( %s/%s ): Missing data detected (plugin_buffer_size=%" PRIu64 " plugin_pipe_size=%" PRIu64 ").\n",
+            switch (plugin_pipe_resync(rg, status, bufsz, &seq)) {
+            case PLUGIN_PIPE_RESYNC_POLL_AGAIN:
+              goto poll_again;
+            case PLUGIN_PIPE_RESYNC_READY:
+              break;
+            case PLUGIN_PIPE_RESYNC_OVERRUN:
+            default:
+              rg_err_count++;
+              if (config.debug || (rg_err_count > MAX_RG_COUNT_ERR)) {
+                Log(LOG_WARNING, "WARN ( %s/%s ): Missing data detected (plugin_buffer_size=%" PRIu64 " plugin_pipe_size=%" PRIu64 ").\n",
 			config.name, config.type, config.buffer_size, config.pipe_size);
-              Log(LOG_WARNING, "WARN ( %s/%s ): Increase values or look for plugin_buffer_size, plugin_pipe_size in CONFIG-KEYS document.\n\n",
+                Log(LOG_WARNING, "WARN ( %s/%s ): Increase values or look for plugin_buffer_size, plugin_pipe_size in CONFIG-KEYS document.\n\n",
 			config.name, config.type);
+              }
+              break;
             }
-
-	    rg->ptr = (rg->base + status->last_buf_off);
-            seq = ((struct ch_buf_hdr *)rg->ptr)->seq;
           }
         }
 

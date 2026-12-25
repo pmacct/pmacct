@@ -31,6 +31,10 @@
 #define MAX_SEQNUM 65536 
 #define MAX_RG_COUNT_ERR 3 
 
+#define PLUGIN_PIPE_RESYNC_POLL_AGAIN	0
+#define PLUGIN_PIPE_RESYNC_READY	1
+#define PLUGIN_PIPE_RESYNC_OVERRUN	2
+
 struct channels_list_entry;
 typedef void (*pkt_handler) (struct channels_list_entry *, struct packet_ptrs *, char **);
 typedef int (*ring_cleaner) (void *, int);
@@ -149,6 +153,8 @@ extern void evaluate_sampling(struct sampling *, pm_counter_t *, pm_counter_t *,
 extern pm_counter_t take_simple_random_skip(pm_counter_t);
 extern void plugin_pipe_zmq_compile_check(void);
 extern void plugin_pipe_check(struct configuration *);
+extern int plugin_pipe_drain(int);
+extern int plugin_pipe_resync(struct ring *, struct ch_status *, u_int32_t, u_int32_t *);
 extern void P_zmq_pipe_init(void *, int *, u_int32_t *);
 
 extern void imt_plugin(int, struct configuration *, void *);
