@@ -25,7 +25,6 @@
 */
 
 /* includes */
-#include <stddef.h>
 #include "pmacct.h"
 #include "sflow.h"
 #include "bgp/bgp.h"

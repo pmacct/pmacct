@@ -23,10 +23,6 @@
 #define BGP_LS_H
 
 /*
-   Unsupported:
-   * Multi-Topology
-   * Link Local/Remote IDs / GMPLS
-   
    Untested:
    * OSPF
 */

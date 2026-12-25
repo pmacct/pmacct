@@ -590,14 +590,3 @@ IPv4 Topology Prefix NLRI:
 Malformed NLRIs (length checks, trailing bytes) are logged as warnings
 and the remaining BGP-LS NLRIs of that UPDATE are discarded. Unknown
 NLRI and Node Descriptor TLVs are skipped.
-
-#### BGP-LS limitations
-
-* The OSPF Area-ID (TLV 514), OSPF Route Type (264) and OSPF Router-ID descriptors are not decoded; IGP Router-ID is printed for IS-IS only.
-* `rd` is only printed for `safi=72` and the RD of the NLRI is not parsed yet, so it carries an all-zero value.
-* The BGP-LS Instance Identifier of the NLRI is skipped; `*_bgp_ls_id` is the Node Descriptor's BGP-LS Identifier.
-
-Topology Prefix NLRIs (types 3 and 4) are additionally stored in a
-dedicated IGP RIB (IPv4 and IPv6 unicast tables) which is used to
-resolve flow source and destination addresses to the longest-matching
-IGP prefix. They are removed when withdrawn or when the peer is deleted.
