@@ -366,82 +366,46 @@ Title | Description
   "bmp_msg_type": "term",
   "bmp_term_info_reason": "Session administratively closed"
 }
-
 ~~~~
 
-### BMP message type TBD, Route Policy and Attribute Trace
+### EVPN route-monitoring notes
+
+For BGP and BMP route-monitoring metrics with `afi=25` and `safi=70`,
+EVPN fields are exported when available. The decoded route types are RT1
+(Ethernet A-D), RT2 (MAC/IP advertisement), RT3 (Inclusive Multicast),
+RT4 (Ethernet Segment), RT5 (IP Prefix), RT6 (Selective Multicast
+Ethernet Tag), RT7 (Multicast Membership Report Synchronization) and
+RT8 (Multicast Leave Synchronization).
+
 Title | Description
 :----- | :-----------
-`seq` | pmacct sequence number. Uniquely identifies each metric.
-`timestamp` | time stamp of BMP data export
-`timestamp_arrival` | pmacct time stamp of data collection
-`bmp_router` | IP address of BMP router which peers to pmacct
-`bmp_router_port` | TCP port of BMP router which peers to pmacct
-`event_type` | pmacct event type. Can be either "log" for msglog or "dump" for table_dump.
-`bmp_msg_type` | "rpat" for BMP message type 6
-`rd` | BGP peer Route Distinguisher
-`rd_origin` | BGP peer Route Distinguisher origin. It will be set to "bmp".
-`prefix` | BGP prefix
-`prefix_len` | BGP prefix mask
-`bgp_id` | BGP router-id
-`afi` | BGP Address Family Indicator (RFC 4760 -  Multiprotocol Extensions for BGP-4)
-`safi` | BGP Subsequent Address Family Identifier (RFC 4760 -  Multiprotocol Extensions for BGP-4)
-`vrf_id` | VRF identifier (https://tools.ietf.org/html/draft-xu-grow-bmp-route-policy-attr-trace#section-2.3.1)
-`vrf_name` | VRF name string (https://tools.ietf.org/html/draft-xu-grow-bmp-route-policy-attr-trace#section-2.3.1)
-`policy_is_match` | route-policy matched (https://tools.ietf.org/html/draft-xu-grow-bmp-route-policy-attr-trace#section-2.3.2)
-`policy_is_permit` | route-policy permitted (https://tools.ietf.org/html/draft-xu-grow-bmp-route-policy-attr-trace#section-2.3.2)
-`policy_is_diff` | route-policy modified (https://tools.ietf.org/html/draft-xu-grow-bmp-route-policy-attr-trace#section-2.3.2)
-`policy_is_class` | route-policy type (https://tools.ietf.org/html/draft-xu-grow-bmp-route-policy-attr-trace#section-2.3.2)
-`policy_name` | route-policy name (https://tools.ietf.org/html/draft-xu-grow-bmp-route-policy-attr-trace#section-2.3.2)
-`policy_id` | route-policy sequence id (https://tools.ietf.org/html/draft-xu-grow-bmp-route-policy-attr-trace#section-2.3.2)
-`policy_nf` | next route-policy is chained (https://tools.ietf.org/html/draft-xu-grow-bmp-route-policy-attr-trace#section-2.3.2)
-`bmp_rpat_info_pre_policy_attr` | Pre Route-Policy (https://tools.ietf.org/html/draft-xu-grow-bmp-route-policy-attr-trace#section-2.3.3)
-`bmp_rpat_info_post_policy_attr` | Post Route-Policy (https://tools.ietf.org/html/draft-xu-grow-bmp-route-policy-attr-trace#section-2.3.4)
-`bmp_rpat_info_strin` | String (https://tools.ietf.org/html/draft-xu-grow-bmp-route-policy-attr-trace#section-2.3.5)
-`writer_id` | pmacct process name and id
- 
-~~~~
-{
-  "event_type": "log",
-  "seq": 68222721,
-  "timestamp": "2020-12-17T12:09:42.275678+01:00",
-  "timestamp_arrival": "2020-12-17T12:09:44.285191+01:00",
-  "bmp_router": "192.0.2.72",
-  "bmp_router_port": 52306,
-  "seq": 360,
-  "bmp_router": "192.0.2.52",
-  "bmp_router_port": 49531,
-  "bmp_msg_type": "rpat",
-  "rd": "0:64499:82",
-  "rd_origin": "bmp",
-  "prefix": "203.0.113.72",
-  "prefix_len": 32,
-  "bgp_id": "192.0.32.155",
-  "afi": 1,
-  "safi": 1,
-  "vrf_id": 3,
-  "vrf_name": "C20",
-  "policy_is_match": 1,
-  "policy_is_permit": 1,
-  "policy_is_diff": 0,
-  "policy_class": "Inbound policy",
-  "peer_bgp_id": "198.51.100.55",
-  "peer_ip": "192.0.32.155",
-  "peer_asn": 65000,
-  "policy_name": [
-    "RP-C20-IP-IN"
-  ],
-  "policy_id": [
-    "10"
-  ],
-  "policy_nf": [
-    null
-  ],
-  "bmp_rpat_info_pre_policy_attr": "40-01-01-00-40-02-12-02-04-00-00-FD-E8-00-01-00-03-00-01-00-00-00-01-00-01-40-03-04-C0-00-20-9B-C0-08-18-FB-F0-00-14-FB-F0-03-E9-FB-F0-04-09-FB-F1-00-03-FB-F3-00-47-FB-F3-00-65-C0-10-08-00-03-FB-F1-00-00-00-40",
-  "bmp_rpat_info_post_policy_attr": null,
-  "bmp_rpat_info_string": [
-    "xmlns:rtp=\"urn:huawei:yang:huawei-routing-policy\" select=\"/rtp:routing-policy/rtp:policy-definitions/rtp:policy-definition[rtp:name='RP-C20-IP-IN']/rtp:nodes/rtp:node[rtp:sequence='10']"
-  ],
-  "writer_id": "ietfint_nfacctd-bmp01_c/1958020"
-}
-~~~~
+`evpn_route_type` | EVPN route type (for AFI=25, SAFI=70; route types 1-8)
+`evpn_rd` | EVPN Route Distinguisher encoded in NLRI
+`evpn_esi` | EVPN Ethernet Segment Identifier
+`evpn_eth_tag` | EVPN Ethernet Tag ID
+`evpn_mac_len` | EVPN MAC address length (bits)
+`evpn_mac` | EVPN MAC address
+`evpn_ip_len` | EVPN IP address length (bits)
+`evpn_ip` | EVPN IP address
+`evpn_prefix` | EVPN RT5 IP prefix
+`evpn_gw_ip` | EVPN RT5 gateway IP
+`evpn_originator_ip` | EVPN originator/router IP (route-type dependent)
+`evpn_label` | EVPN label value
+`evpn_mcast_src` | EVPN multicast source address (route types 6-8; `*` means wildcard)
+`evpn_mcast_grp` | EVPN multicast group address (route types 6-8; `*` means wildcard)
+`evpn_mc_flags` | EVPN multicast flags (route types 6-8)
+`evpn_mc_max_resp_time` | EVPN maximum response time (route type 8)
+
+* **RT1:** `evpn_route_type`, `evpn_rd`, `evpn_esi`, `evpn_eth_tag`, `evpn_label`
+* **RT2:** `evpn_route_type`, `evpn_rd`, `evpn_esi`, `evpn_eth_tag`, `evpn_mac_len`, `evpn_mac`, `evpn_ip_len`, `evpn_ip`, `evpn_label`
+* **RT3:** `evpn_route_type`, `evpn_rd`, `evpn_eth_tag`, `evpn_ip_len`, `evpn_originator_ip`
+* **RT4:** `evpn_route_type`, `evpn_rd`, `evpn_esi`, `evpn_ip_len`, `evpn_originator_ip`
+* **RT5:** `evpn_route_type`, `evpn_rd`, `evpn_esi`, `evpn_eth_tag`, `evpn_prefix`, `evpn_gw_ip`, `evpn_label`
+* **RT6:** `evpn_route_type`, `evpn_rd`, `evpn_eth_tag`, `evpn_ip_len`, `evpn_originator_ip`, `evpn_mcast_src`, `evpn_mcast_grp`, `evpn_mc_flags`
+* **RT7:** `evpn_route_type`, `evpn_rd`, `evpn_esi`, `evpn_eth_tag`, `evpn_ip_len`, `evpn_originator_ip`, `evpn_mcast_src`, `evpn_mcast_grp`, `evpn_mc_flags`
+* **RT8:** same as RT7, plus `evpn_mc_max_resp_time`
+
+Decoded EVPN routes are additionally stored in a dedicated EVPN
+RIB included in periodic BGP and BMP dumps and removed from the
+EVPN RIB when withdrawn or when the peer is deleted. Unsupported
+or malformed routes are not stored.
