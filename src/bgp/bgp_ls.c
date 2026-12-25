@@ -127,12 +127,17 @@ int bgp_ls_nlri_parse(struct bgp_msg_data *bmd, struct bgp_attr *attr, struct bg
 
   pnt = info->nlri;
   rem_len = info->length;
-  memset(&blsn, 0, sizeof(blsn));
-  blsn.safi = info->safi;
-  blsn.peer = peer;
 
   /* parse NLRIs, make sure can read Type and Length */
   for (idx = 0; rem_len >= 4; rem_len -= nlri_len, idx++) {
+    /* NLRI-scoped state: blsn is the map key and carries a union, hence it
+       must not inherit anything from the previous NLRI of the same message */
+    memset(&blsn, 0, sizeof(blsn));
+    blsn.safi = info->safi;
+    blsn.peer = peer;
+    route = NULL;
+    ri = NULL;
+
     memcpy(&tmp16, pnt, 2);
     blsn.type = ntohs(tmp16);
     pnt += 2; rem_len -= 2;
@@ -317,7 +322,7 @@ int bgp_ls_nlri_parse(struct bgp_msg_data *bmd, struct bgp_attr *attr, struct bg
     if (bms->msglog_backend_methods) {
       char event_type[] = "log";
 
-      bgp_ls_log_msg(&blsn, &attr_extra->ls, AFI_BGP_LS, blsn.safi, bms->tag, event_type, bms->msglog_output, NULL, log_type);
+      bgp_ls_log_msg(&blsn, (attr_extra ? &attr_extra->ls : NULL), AFI_BGP_LS, blsn.safi, bms->tag, event_type, bms->msglog_output, NULL, log_type);
     }
   }
 
@@ -843,10 +848,10 @@ int bgp_ls_attr_tlv_unknown_handler(u_char *pnt, u_int16_t len, u_int16_t type, 
     json_t *obj = void_obj;
     char key[32], *value = NULL;
 
-    value = malloc(len * 3);    
+    value = malloc((size_t) len * 3 + 1);
     if (value) {
       memset(key, 0, sizeof(key));
-      memset(value, 0, len * 3);
+      memset(value, 0, (size_t) len * 3 + 1);
 
       snprintf(key, sizeof(key), "attr_%d", type);
       serialize_hex((u_char *)pnt, (u_char *)value, len);
@@ -1346,9 +1351,9 @@ int bgp_ls_attr_tlv_endx_sid_print(u_char *pnt, u_int16_t len, char *key, u_int8
           snprintf(sub_key, sizeof(sub_key), "end_sid_tlv_%u",
                    sub_tlv_type);
 
-          sub_value = malloc((size_t) sub_tlv_len * 3);
+          sub_value = malloc((size_t) sub_tlv_len * 3 + 1);
           if (sub_value) {
-            memset(sub_value, 0, (size_t) sub_tlv_len * 3);
+            memset(sub_value, 0, (size_t) sub_tlv_len * 3 + 1);
             serialize_hex(sub_pnt, (u_char *) sub_value, sub_tlv_len);
             json_object_set_new_nocheck(obj, sub_key, json_string(sub_value));
             free(sub_value);
@@ -1506,12 +1511,12 @@ int bgp_ls_attr_tlv_mt_id_print(u_char *pnt, u_int16_t len, char *key, u_int8_t 
     json_t *obj = void_obj;
     char *value = NULL;
   
-    value = malloc(len * 3);
+    value = malloc((size_t) len * 3 + 1);
     if (!value) {
       return ERR;
     }
   
-    memset(value, 0, len * 3);
+    memset(value, 0, (size_t) len * 3 + 1);
     serialize_hex(pnt, (u_char *) value, len);
     json_object_set_new_nocheck(obj, key, json_string(value));
     free(value);
@@ -1530,10 +1535,16 @@ void bgp_ls_mt_id_print(void *void_obj, char *key, struct bgp_ls_mt_id *mt_id, i
   if (output == PRINT_OUTPUT_JSON) {
 #ifdef WITH_JANSSON
     json_t *obj = void_obj;
-    char value[BGP_LS_MT_ID_MAX_LEN * 3];
-  
+    /* 3 chars per octet ("xx-") plus the terminating NUL */
+    char value[BGP_LS_MT_ID_MAX_LEN * 3 + 1];
+    u_int16_t len = mt_id->len;
+
+    if (len > BGP_LS_MT_ID_MAX_LEN) {
+      len = BGP_LS_MT_ID_MAX_LEN;
+    }
+
     memset(value, 0, sizeof(value));
-    serialize_hex(mt_id->id, (u_char *) value, mt_id->len);
+    serialize_hex(mt_id->id, (u_char *) value, len);
     json_object_set_new_nocheck(obj, key, json_string(value));
 #endif
   }
